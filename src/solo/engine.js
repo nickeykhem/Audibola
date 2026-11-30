@@ -165,7 +165,7 @@ export async function importLink(input) {
 // getStreams (see "arv:" handling there); browsing/search never returns them.
 
 // /app/streams/:id equivalent — dispatches by id prefix.
-export async function getStreams(id) {
+export async function getStreams(id, { force = false } = {}) {
   const settings = await getSettings();
   const item = decodeItemId(id);
   if (!item) throw new Error("Unknown book id — search again for this title.");
@@ -194,10 +194,12 @@ export async function getStreams(id) {
   if (!settings.apiKey) throw new Error("Add your TorBox API key first (Settings → Connection).");
   const r = await resolveStreams(settings.apiKey, item, {
     instantOnly: settings.instantOnly,
+    forceAdd: force,
     parseNameParts,
   });
   return {
     ready: !!r.ready,
+    instantBlocked: !!r.instantBlocked,
     status: r.status || (r.ready ? "ok" : "preparing"),
     title: prettyName(item.name),
     type: "audiobook",

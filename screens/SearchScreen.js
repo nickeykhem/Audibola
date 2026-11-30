@@ -8,13 +8,12 @@ import { theme } from "../src/theme";
 import { search, latest, importLink } from "../src/api";
 import { formatBytes, formatDuration } from "../src/format";
 import { audiobookEstimate } from "../src/playback/progressModel";
-import { continueListening, getLibrary, wantToListen } from "../src/library";
+import { getLibrary, wantToListen } from "../src/library";
 import { continueSeries, seriesNews, becauseYouListened, comingLabel } from "../src/series";
 import { showToast } from "../src/toast";
-import { resumeOrLoad, pause, usePlaybackSnapshot } from "../src/player";
+import { resumeOrLoad } from "../src/player";
 import { useDownloads } from "../src/downloadStore";
 import { CoverArt, CoverBackdrop, PlayPauseIcon, SkeletonRows } from "../src/ui";
-import { LinearGradient } from "expo-linear-gradient";
 import { SearchIcon, CloseIcon, NoteGlyph, ChevronIcon } from "../src/icons";
 import { useScreenPad } from "../src/layout";
 import { useSettings, setSetting } from "../src/settings";
@@ -46,7 +45,6 @@ export default function SearchScreen({ nav, params = {} }) {
   const [error, setError] = useState(null);
   const [searched, setSearched] = useState(cache.searched);
   const [noMore, setNoMore] = useState(cache.noMore);
-  const [cont, setCont] = useState([]);
   const [owned, setOwned] = useState({}); // library entries by id, for result badges
   const [recents, setRecents] = useState([]);
   const [seriesNext, setSeriesNext] = useState([]); // [{ series, book, owned }] for "Continue the series"
@@ -62,7 +60,6 @@ export default function SearchScreen({ nav, params = {} }) {
   const [linkBusy, setLinkBusy] = useState(false);
   const downloads = useDownloads();
   const topPad = useScreenPad();
-  const snapshot = usePlaybackSnapshot();
   const settings = useSettings();
   const stats = useListeningStats();
   // Cached torrents play at once; the rest wait for TorBox to fetch them.
@@ -83,7 +80,6 @@ export default function SearchScreen({ nav, params = {} }) {
   useEffect(() => {
     let alive = true;
     (async () => {
-      setCont(await continueListening());
       const lib = await getLibrary().catch(() => ({}));
       setOwned(lib);
       try {
@@ -347,39 +343,6 @@ export default function SearchScreen({ nav, params = {} }) {
         </View>
       ) : showHome ? (
         <ScrollView contentContainerStyle={{ paddingBottom: 90 }} keyboardShouldPersistTaps="handled">
-          {cont.length > 0 && (
-            <HeroCard
-              book={cont[0]}
-              playing={!!(snapshot.book && snapshot.book.id === cont[0].id && snapshot.intent === "playing")}
-              onOpen={() => resume(cont[0])}
-              onPlayPause={(playing) => (playing ? pause().catch(() => {}) : resumeOrLoad(cont[0]).catch(() => resume(cont[0])))}
-            />
-          )}
-
-          {cont.length > 1 && (
-            <View style={{ marginTop: 8 }}>
-              <Text style={styles.section}>Also listening to</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingVertical: 4 }}>
-                {cont.slice(1).map((b) => {
-                  const estimate = audiobookEstimate(b);
-                  const pct = Math.round(estimate.percentage);
-                  return (
-                    <TouchableOpacity key={b.id} style={styles.contCard} onPress={() => resume(b)}>
-                      <CoverArt uri={b.poster} size={120} radius={8} />
-                      <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${pct}%` }]} /></View>
-                      <Text style={styles.contTitle} numberOfLines={2}>{b.title}</Text>
-                      {estimate.remainingSeconds != null ? (
-                        <Text style={styles.contMeta} numberOfLines={1}>
-                          {estimate.estimated ? "~" : ""}{formatDuration(estimate.remainingSeconds)} left
-                        </Text>
-                      ) : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          )}
-
           {seriesNext.length > 0 && (
             <View style={{ marginTop: 8 }}>
               <Text style={styles.section}>Continue the series</Text>
@@ -532,7 +495,7 @@ export default function SearchScreen({ nav, params = {} }) {
             ) : null}
           </View>
 
-          {cont.length === 0 && (
+          {feed.length === 0 && (
             <View style={styles.emptyBox}>
               <NoteGlyph size={38} color={theme.border} />
               <Text style={styles.hello}>Search for a title or author above, or tap a category to explore.</Text>
@@ -651,38 +614,6 @@ export default function SearchScreen({ nav, params = {} }) {
 
 // The book you were last listening to, front and centre: one tap on the
 // button resumes it right here; tapping the card opens the player.
-function HeroCard({ book, playing, onOpen, onPlayPause }) {
-  const estimate = audiobookEstimate(book);
-  const pct = Math.round(estimate.percentage);
-  const parts = (book.files || []).length;
-  const prog = book.progress || {};
-  const meta = [
-    `${pct}%`,
-    estimate.remainingSeconds != null ? `${estimate.estimated ? "~" : ""}${formatDuration(estimate.remainingSeconds)} left` : null,
-    parts > 1 ? `part ${(prog.trackIndex || 0) + 1} of ${parts}` : null,
-  ].filter(Boolean).join(" · ");
-  return (
-    <TouchableOpacity style={styles.hero} activeOpacity={0.9} onPress={onOpen} accessibilityLabel={`Continue ${book.title}`}>
-      <CoverBackdrop uri={book.poster} />
-      <Text style={styles.heroKicker}>{playing ? "NOW PLAYING" : "CONTINUE LISTENING"}</Text>
-      <View style={styles.heroRow}>
-        <CoverArt uri={book.poster} size={92} radius={10} />
-        <View style={{ flex: 1 }}>
-          <Text style={styles.heroTitle} numberOfLines={2}>{book.title}</Text>
-          {book.author ? <Text style={styles.heroAuthor} numberOfLines={1}>{book.author}</Text> : null}
-          <Text style={styles.heroMeta} numberOfLines={1}>{meta}</Text>
-        </View>
-        <TouchableOpacity onPress={() => onPlayPause(playing)} accessibilityLabel={playing ? "Pause" : `Resume ${book.title}`} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-          <LinearGradient colors={theme.buttonGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.heroPlay}>
-            <PlayPauseIcon playing={playing} size={20} />
-          </LinearGradient>
-        </TouchableOpacity>
-      </View>
-      <View style={styles.heroTrack}><View style={[styles.heroFill, { width: `${pct}%` }]} /></View>
-    </TouchableOpacity>
-  );
-}
-
 function bookKey(item) {
   const plain = (text) => String(text || "").toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
   return `${plain(item.title)}|${plain(item.author)}`;

@@ -308,3 +308,66 @@ describe("linkimport (paste-a-link)", () => {
     expect(decodeItemId(r.id).infohash).toMatch(/^[0-9a-f]{40}$/);
   });
 });
+
+describe("instant-only override (start TorBox download anyway)", () => {
+  const HASH = "be8638eeb378e76e1f06024e67efa31a0fa360fe";
+
+  beforeEach(() => {
+    jest.resetModules();
+    require("../abb")._resetAbbState();
+  });
+
+  function mockTorbox({ inList = false } = {}) {
+    const calls = [];
+    global.fetch = jest.fn(async (url, opts = {}) => {
+      const u = String(url);
+      calls.push({ u, method: opts.method || "GET", body: opts.body });
+      if (u.includes("checkcached")) return { ok: true, json: async () => ({ success: true, data: {} }) };
+      if (u.includes("createtorrent")) return { ok: true, json: async () => ({ success: true, data: { torrent_id: 77 } }) };
+      if (u.includes("mylist")) return { ok: true, json: async () => inList ? ({ success: true, data: [{ id: 77, hash: HASH, files_ready: true, error: null }] }) : ({ success: true, data: [] }) };
+      return { ok: true, json: async () => ({ success: true, data: {} }) };
+    });
+    return calls;
+  }
+
+  function withSettings(instantOnly) {
+    jest.doMock("../settings", () => ({
+      getSettings: async () => ({ apiKey: "test-key", instantOnly }),
+    }));
+  }
+
+  test("instant-only blocks without queuing anything on TorBox", async () => {
+    withSettings(true);
+    const calls = mockTorbox();
+    const engine = require("../engine");
+    const id = encodeItemId({ infohash: HASH, name: "Royal Gambit - Test" });
+    const st = await engine.getStreams(id);
+    expect(st.ready).toBe(false);
+    expect(st.instantBlocked).toBe(true);
+    expect(calls.some((c) => c.u.includes("createtorrent"))).toBe(false);
+  });
+
+  test("force=true adds the torrent (no add_only_if_cached) even in instant-only", async () => {
+    withSettings(true);
+    const calls = mockTorbox();
+    const engine = require("../engine");
+    const id = encodeItemId({ infohash: HASH, name: "Royal Gambit - Test" });
+    const st = await engine.getStreams(id, { force: true });
+    const add = calls.find((c) => c.u.includes("createtorrent"));
+    expect(add).toBeTruthy();
+    expect(add.method).toBe("POST");
+    // FormData with the flag ABSENT → TorBox will fetch it, not just check cache
+    expect(add.body instanceof FormData ? add.body.get("add_only_if_cached") : null).toBeFalsy();
+    expect(st.ready).toBe(false); // queued, files not there yet
+    expect(st.instantBlocked).toBeFalsy();
+  });
+
+  test("instant-only off: normal path queues without any override", async () => {
+    withSettings(false);
+    const calls = mockTorbox();
+    const engine = require("../engine");
+    const id = encodeItemId({ infohash: HASH, name: "Royal Gambit - Test" });
+    await engine.getStreams(id);
+    expect(calls.some((c) => c.u.includes("createtorrent"))).toBe(true);
+  });
+});

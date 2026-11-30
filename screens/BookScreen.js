@@ -60,13 +60,14 @@ export default function BookScreen({ nav, params }) {
 
   // quiet: a background re-check while TorBox fetches — no spinner flash, and
   // a failed check keeps showing the last known status.
-  async function resolve(quiet = false) {
+  // force=true overrides instant-only for THIS book (user tapped "start anyway").
+  async function resolve(quiet = false, force = false) {
     if (!quiet) {
       polls.current = 0;
       setState({ loading: true });
     }
     try {
-      const r = await getStreams(item.id);
+      const r = await getStreams(item.id, { force });
       if (mounted.current) setState({ loading: false, data: r });
     } catch (e) {
       if (mounted.current && !quiet) setState({ loading: false, error: e.message || "Could not resolve" });
@@ -305,6 +306,20 @@ export default function BookScreen({ nav, params }) {
                 ? "Not cached yet — TorBox is fetching it. This page checks again on its own."
                 : "Not cached yet — TorBox is still fetching it. Try again in a while."}
           </Text>
+          {state.data && state.data.instantBlocked ? (
+            <View style={styles.box}>
+              <TouchableOpacity
+                style={[styles.btnAlt, styles.btnRow, styles.waitBtn]}
+                onPress={() => resolve(false, true)}
+                accessibilityRole="button"
+                accessibilityLabel="Start the TorBox download for this book anyway"
+              >
+                <DownloadIcon size={15} color={theme.text} />
+                <Text style={[styles.btnTxt, { color: theme.text }]}>Start TorBox download anyway</Text>
+              </TouchableOpacity>
+              <Text style={styles.dim}>Overrides instant-only for this book. After it is added, the page tracks it on its own.</Text>
+            </View>
+          ) : null}
           <TouchableOpacity style={styles.retry} onPress={() => resolve()}><Text style={styles.retryTxt}>Check now</Text></TouchableOpacity>
           {waiting ? (
             <View style={styles.waitBox}>

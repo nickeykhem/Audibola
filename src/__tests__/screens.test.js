@@ -352,20 +352,17 @@ test("the library shows today's and this week's listening", async () => {
   expect(await screen.findByText(/Today 2m · Last 7 days 2m/)).toBeTruthy();
 });
 
-test("home leads with a big card for the book in progress, resumable in place", async () => {
+test("discover shows no continue-listening hero (removed from Discover per user)", async () => {
   await library.upsertBook({ id: "h", title: "Hero Book", author: "Someone", files: [{}, {}], progress: { position: 600, trackIndex: 1, duration: 1200, trackDurations: [1200, 1200], lastPlayed: 2 } });
-  await library.upsertBook({ id: "o", title: "Other Book", files: [{}], progress: { position: 60, duration: 600, lastPlayed: 1 } });
-  mockSnapshot.current = { ...mockSnapshot.current, book: null };
   await render(<SearchScreen nav={nav} />);
   const clear = screen.queryByLabelText("Clear search"); // results kept from an earlier test
   if (clear) await fireEvent.press(clear);
-  expect(await screen.findByText("CONTINUE LISTENING")).toBeTruthy();
-  expect(screen.getByText("75% · 10m left · part 2 of 2")).toBeTruthy();
-  expect(screen.getByText("Also listening to")).toBeTruthy();
-  await fireEvent.press(screen.getByLabelText("Resume Hero Book"));
-  expect(player.resumeOrLoad).toHaveBeenCalledWith(expect.objectContaining({ id: "h" }));
-  expect(nav.navigate).not.toHaveBeenCalledWith("player"); // resumed in place
+  expect(await screen.findByText(/LATEST ADDITIONS|Latest additions|Search audiobooks/)).toBeTruthy();
+  expect(screen.queryByText("CONTINUE LISTENING")).toBeNull();
+  expect(screen.queryByText("NOW PLAYING")).toBeNull();
+  expect(screen.queryByText("Also listening to")).toBeNull();
 });
+
 
 test("settings: back up via the share sheet, restore by pasting", async () => {
   const { Share } = require("react-native");
@@ -926,7 +923,7 @@ test("a restored book with missing audio resolves fresh streams and preserves pr
   await library.upsertBook({ id: "restored", title: "Words of Radiance", downloaded: true, files: [{ uri: "file:///lost/book.m4b", size: 100 }], progress: { position: 1234, trackIndex: 0 } });
   api.getStreams.mockResolvedValueOnce({ ready: true, streams: [{ title: "Book", filename: "Book.m4b", url: "https://cdn/fresh" }] });
   await render(<BookScreen nav={nav} params={{ item: { id: "restored", title: "Words of Radiance" } }} />);
-  await waitFor(() => expect(api.getStreams).toHaveBeenCalledWith("restored"));
+  await waitFor(() => expect(api.getStreams).toHaveBeenCalledWith("restored", { force: false }));
   await waitFor(async () => expect(await library.getBook("restored")).toMatchObject({ files: [], progress: { position: 1234 } }));
   expect(screen.queryByText("Downloaded")).toBeNull();
 });

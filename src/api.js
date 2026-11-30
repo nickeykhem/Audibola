@@ -32,9 +32,9 @@ export async function latest(page = 1) {
 }
 
 // getStreams(id) → { ready, status, title, type, format, bitrate, streams:[{title,url,filename,size}] }
-export async function getStreams(id) {
+export async function getStreams(id, opts = {}) {
   try {
-    return await solo.getStreams(id);
+    return await solo.getStreams(id, opts);
   } catch (e) {
     const msg = (e && e.message) || "";
     throw new Error(msg || "TorBox could not prepare this book. Try another result.");

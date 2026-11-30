@@ -183,7 +183,7 @@ async function requestDownloadLink(apiKey, torrentId, fileId) {
 
 // High-level: ensure the book is on TorBox, then list playable files.
 // Returns { ready, status, files: [{filename,url,size}] } — the app contract.
-export async function resolveStreams(apiKey, item, { instantOnly = false, parseNameParts } = {}) {
+export async function resolveStreams(apiKey, item, { instantOnly = false, forceAdd = false, parseNameParts } = {}) {
   let hash = item.infohash ? String(item.infohash).toLowerCase() : infohashFromMagnet(item.magnet);
   let magnet = item.magnet;
   if (!hash && !magnet) throw new Error("No infohash or magnet for this book");
@@ -197,13 +197,15 @@ export async function resolveStreams(apiKey, item, { instantOnly = false, parseN
     torrent = copy;
   }
 
-  if (!torrent && instantOnly && hash) {
+  // Instant-only refuses to ASK TorBox to fetch cold torrents — unless the user
+  // explicitly overrides for this one book (forceAdd from the "not cached" card).
+  if (!torrent && instantOnly && !forceAdd && hash) {
     const cached = await checkCachedOne(apiKey, hash);
-    if (!cached) return { ready: false, status: "Not cached on TorBox (instant-only mode).", files: [] };
+    if (!cached) return { ready: false, instantBlocked: true, status: "Not cached on TorBox (instant-only mode).", files: [] };
   }
 
   if (!torrent) {
-    const added = await createTorrent(apiKey, magnet, { addOnlyIfCached: instantOnly });
+    const added = await createTorrent(apiKey, magnet, { addOnlyIfCached: instantOnly && !forceAdd });
     const id = added && added.torrent_id;
     if (id !== undefined && id !== null) torrent = await getMyList(apiKey, { id });
     const knownHash = hash || (added && added.hash && String(added.hash).toLowerCase());
