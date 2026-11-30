@@ -14,6 +14,11 @@ lives at `~/audiobook-lab/BusTAudioBooks-App`.
 - Bottom tabs: **Library / Discover / Settings**. Discover = the ABB homepage, as-is
   ("LATEST ADDITIONS"); homepage curation order is preserved and instant-only does
   NOT filter browsing (it is a stream-time policy only).
+- **Paste-a-link import** (v4.1.3): pill under the search bar → paste an ABB book
+  page URL (browse in Chrome yourself — one page fetch dodges the scraper ban),
+  a magnet, or a raw 40-char infohash. Parses title/cover/infohash/trackers, builds
+  the magnet (falls back to standard trackers), hands it to TorBox; BookScreen then
+  shows "queued / not cached / ready" states exactly like search results.
 - Opens a book into chapter-by-chapter playback with resume (continue where left off).
 - Streams via TorBox CDN links (HTTP 206 range support → chapter markers) or directly
   from archive.org. Downloads for offline use supported.
@@ -34,6 +39,7 @@ lives at `~/audiobook-lab/BusTAudioBooks-App`.
 |---|---|
 | `abb.js` | AudiobookBay HTML scrapers (search, latest, detail) |
 | `archiveorg.js` | Archive.org item → direct files; kept ONLY for playback of legacy `arv:` library saves (not searched) |
+| `linkimport.js` | "Paste a link" import: ABB book page URL, magnet, or bare 40-char infohash → single playable result |
 | `torbox.js` | TorBox client: magnet add, cached check, stream links |
 | `covers.js` | Cover-art cascade iTunes → GoogleBooks → OpenLibrary |
 | `engine.js` | Orchestrator behind the app's api contract (search/latest/meta/stream/health) |
@@ -110,9 +116,13 @@ lives at `~/audiobook-lab/BusTAudioBooks-App`.
 - TorBox stream URLs embed the API key as `?token=` — never screenshot/share app logs.
 
 ## State @ 2026-11-30
-- v4.1.2 / versionCode 12 APK built (arm64) and **installed on the phone**
+- v4.1.3 / versionCode 13 APK built (arm64) and **installed on the phone**
   (adb serial `8a31d1dc`) — upgrade install over previous solo build, same keystore.
-- 396/396 tests passing (new coverage: Discover purity, no-archive-on-block, breaker
-  tiers, `.is` chain fall-through); bundle export clean; git clean at `e5a5dda`.
+- 401/401 tests passing (adds linkimport: magnet, live ABB page parse, error paths,
+  shaped-result navigation); bundle export clean.
+- Live phone verification (mobile data): paste-hash → BookScreen → TorBox accepted
+  (instant-only correctly reported "not cached, re-checking"). Page-URL paste works
+  whenever the phone can reach ABB; ABB's scraper ban (site answers then blocks for
+  ~3 days) is exactly why the paste flow exists — browse in Chrome, import one link.
 - Next candidates (not started): release feed / in-app update check for solo,
   search-result source badges, Windows (desktop/) build of the solo engine.
