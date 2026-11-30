@@ -247,11 +247,64 @@ describe("source ranking + Discover browse contract", () => {
 
   test("domain chain falls through to audiobookbay.is when .lu is blocked", async () => {
     jest.doMock("../settings", () => ({
-      getSettings: async () => ({ apiKey: null, abbDomain: "audiobookbay.lu", instantOnly: false }),
+      getSettings: async () => ({ apiKey: "test-key", abbDomain: "audiobookbay.lu", instantOnly: false }),
     }));
     mockNetwork({ luDown: true, isWorks: true });
     const engine = require("../engine");
     const j = await engine.search("great expectations", 1);
     expect(j.results.some((r) => r.source === "AudiobookBay")).toBe(true);
+  });
+});
+
+describe("linkimport (paste-a-link)", () => {
+  beforeEach(() => {
+    jest.resetModules();
+    require("../abb")._resetAbbState();
+  });
+
+  test("magnet link yields id-decodable item with trackers", async () => {
+    const { parseImportLink } = require("../linkimport");
+    const m = "magnet:?xt=urn:btih:be8638eeb378e76e1f06024e67efa31a0fa360fe&dn=Dune%20-%20Frank%20Herbert%20%5BM4B%5D&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce";
+    const item = await parseImportLink(m);
+    expect(item.infohash).toBe("be8638eeb378e76e1f06024e67efa31a0fa360fe");
+    expect(item.name).toContain("Dune");
+    expect(item.trackers.length).toBeGreaterThan(0);
+  });
+
+  test("ABB detail page URL → infohash, title, cover from the fixture page", async () => {
+    require("../transport").setChallengeHandler(null);
+    global.fetch = jest.fn(async () => ({ ok: true, status: 200, text: async () => detailHtml }));
+    const { parseImportLink } = require("../linkimport");
+    const item = await parseImportLink("https://audiobookbay.is/abss/some-audiobook/");
+    expect(item.infohash).toMatch(/^[0-9a-f]{40}$/);
+    expect(item.magnet).toContain("xt=urn:btih:" + item.infohash);
+    expect(item.name.length).toBeGreaterThan(3);
+    expect(item.name).not.toMatch(/Audiobook Bay$/i);
+  });
+
+  test("page without any torrent → readable error, not a crash", async () => {
+    global.fetch = jest.fn(async () => ({ ok: true, status: 200, text: async () => "<html><title>Random page</title></html>" }));
+    const { parseImportLink } = require("../linkimport");
+    await expect(parseImportLink("https://example.com/not-a-book")).rejects.toThrow(/No torrent found/);
+  });
+
+  test("non-link input is rejected with guidance", async () => {
+    const { parseImportLink } = require("../linkimport");
+    await expect(parseImportLink("dune part one")).rejects.toThrow(/link or a magnet/);
+  });
+
+  test("engine.importLink returns one shaped, navigable result", async () => {
+    jest.doMock("../settings", () => ({
+      getSettings: async () => ({ apiKey: "test-key", instantOnly: false }),
+    }));
+    require("../transport").setChallengeHandler(null);
+    global.fetch = jest.fn(async () => ({ ok: true, status: 200, text: async () => detailHtml }));
+    const engine = require("../engine");
+    const j = await engine.importLink("https://audiobookbay.is/abss/a-book/");
+    expect(j.results.length).toBe(1);
+    const r = j.results[0];
+    expect(r.id.startsWith("tbab:")).toBe(true);
+    expect(r.source).toBe("AudiobookBay");
+    expect(decodeItemId(r.id).infohash).toMatch(/^[0-9a-f]{40}$/);
   });
 });

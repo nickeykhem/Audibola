@@ -41,6 +41,17 @@ export async function getStreams(id) {
   }
 }
 
+// importLink(input) → { results: [one shaped item] }. "Paste a link" flow:
+// the user opens the book page in a real browser (bypasses anti-scraper bans)
+// and copies its URL — or a magnet. TorBox handles the rest like any result.
+export async function importLink(input) {
+  try {
+    return await solo.importLink(input);
+  } catch (e) {
+    throw new Error((e && e.message) || "Could not import that link.");
+  }
+}
+
 // health() — solo: { ok, mode:"solo", torboxKeyValid, abbDomain, instantOnly }
 export async function health() {
   return solo.health();

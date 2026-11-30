@@ -5,7 +5,7 @@ import {
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { theme } from "../src/theme";
-import { search, latest } from "../src/api";
+import { search, latest, importLink } from "../src/api";
 import { formatBytes, formatDuration } from "../src/format";
 import { audiobookEstimate } from "../src/playback/progressModel";
 import { continueListening, getLibrary, wantToListen } from "../src/library";
@@ -56,6 +56,10 @@ export default function SearchScreen({ nav, params = {} }) {
   const [feedBusy, setFeedBusy] = useState(false);
   const [feedErr, setFeedErr] = useState(feedCache.err);
   const [feedPage, setFeedPage] = useState(feedCache.page);
+  // "Paste a link" import: browse the site in a browser, bring the book back.
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkText, setLinkText] = useState("");
+  const [linkBusy, setLinkBusy] = useState(false);
   const downloads = useDownloads();
   const topPad = useScreenPad();
   const snapshot = usePlaybackSnapshot();
@@ -212,6 +216,23 @@ export default function SearchScreen({ nav, params = {} }) {
     cache = emptyCache();
   }
 
+  async function addLink() {
+    const raw = linkText.trim();
+    if (!raw || linkBusy) return;
+    setLinkBusy(true);
+    try {
+      const j = await importLink(raw);
+      const it = j && j.results && j.results[0];
+      if (!it) throw new Error("Nothing found at that link.");
+      setLinkText(""); setLinkOpen(false);
+      nav.navigate("book", { item: it });
+    } catch (e) {
+      showToast((e && e.message) || "Could not import that link.");
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
   // Opened from a book page's author link: search for that author.
   useEffect(() => {
     // Navigation hands us the query; starting that search is the point of this effect.
@@ -271,6 +292,37 @@ export default function SearchScreen({ nav, params = {} }) {
         ) : (
           <TouchableOpacity style={styles.searchBtn} onPress={() => run()} accessibilityLabel="Search">
             <Text style={styles.searchBtnTxt}>Go</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+
+      <View style={styles.linkRow}>
+        {linkOpen ? (
+          <View style={styles.linkBox}>
+            <TextInput
+              style={styles.linkInput}
+              placeholder="Paste book page URL or magnet…"
+              placeholderTextColor={theme.dim}
+              value={linkText}
+              onChangeText={setLinkText}
+              autoCapitalize="none"
+              autoCorrect={false}
+              multiline
+              onSubmitEditing={addLink}
+              accessibilityLabel="Link input"
+            />
+            <View style={styles.linkBtns}>
+              <TouchableOpacity style={styles.searchBtn} onPress={addLink} disabled={linkBusy || !linkText.trim()} accessibilityRole="button" accessibilityLabel="Add via TorBox">
+                {linkBusy ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.searchBtnTxt}>Add via TorBox</Text>}
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.linkCancel} onPress={() => { setLinkOpen(false); setLinkText(""); }} accessibilityRole="button" accessibilityLabel="Cancel link import">
+                <Text style={styles.linkCancelTxt}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : (
+          <TouchableOpacity style={styles.linkPill} onPress={() => setLinkOpen(true)} accessibilityRole="button" accessibilityHint="Paste a book page link and TorBox will handle it">
+            <Text style={styles.linkPillTxt}>🔗 Have a book link? Paste it — TorBox handles it</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -696,6 +748,14 @@ const styles = StyleSheet.create({
   input: { flex: 1, color: theme.text, height: 44 },
   searchBtn: { backgroundColor: theme.button, borderRadius: 10, paddingHorizontal: 18, justifyContent: "center", minWidth: 46, alignItems: "center" },
   searchBtnTxt: { color: "#fff", fontWeight: "700" },
+  linkRow: { marginTop: 10 },
+  linkPill: { alignSelf: "flex-start", backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
+  linkPillTxt: { color: theme.dim, fontSize: 12.5 },
+  linkBox: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 12, padding: 10 },
+  linkInput: { color: theme.text, fontSize: 13, minHeight: 44, textAlignVertical: "top" },
+  linkBtns: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 8 },
+  linkCancel: { paddingVertical: 8, paddingHorizontal: 6 },
+  linkCancelTxt: { color: theme.dim, fontSize: 12.5 },
   dlPill: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 10, padding: 10, marginBottom: 12 },
   dlPillTxt: { color: theme.text, fontSize: 13, flex: 1 },
   section: { color: theme.sub, fontWeight: "700", fontSize: 13, textTransform: "uppercase", marginTop: 16, marginBottom: 8 },

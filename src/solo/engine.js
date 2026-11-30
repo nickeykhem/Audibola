@@ -7,6 +7,7 @@
 // remains decodeable for books saved to the library in earlier versions —
 // see itemid.js "arv:" — but is no longer searched or browsed.)
 import { searchAudiobookBay, latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS } from "./abb";
+import { parseImportLink } from "./linkimport";
 import { expandArchiveItem } from "./archiveorg";
 import { enrichWithin, details as fetchDetails, parseNameParts } from "./covers";
 import { checkCachedMany, resolveStreams, formatBytes, validateKey } from "./torbox";
@@ -147,6 +148,17 @@ export async function latest(page = 1) {
   }
   const results = await finalize(abbItems, settings, { browse: true });
   return { results, warnings };
+}
+
+// "Paste a link" import → { results: [one shaped item] }. The user browses
+// the (browser-friendly) site themselves and copies the book page URL, or a
+// raw magnet. One page fetch instead of a scrape sweep keeps us under the
+// site's anti-bot radar; TorBox then handles fetch/stream as usual.
+export async function importLink(input) {
+  const settings = await getSettings();
+  const item = await parseImportLink(input);
+  const results = await finalize([item], settings, { browse: true });
+  return { results, warnings: [] };
 }
 
 // Archive.org items saved by earlier versions still resolve for playback via

@@ -135,7 +135,7 @@ export function parseAbbDetail(html) {
   return { infohash, trackers: [...new Set(trackers)], size, format, bitrate };
 }
 
-function buildMagnet(infohash, trackers, name) {
+export function buildMagnet(infohash, trackers, name) {
   if (!trackers || trackers.length === 0) return null;
   const dn = name ? `&dn=${encodeURIComponent(name)}` : "";
   const tr = trackers.map((x) => `&tr=${encodeURIComponent(x)}`).join("");
