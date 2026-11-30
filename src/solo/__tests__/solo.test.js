@@ -140,8 +140,7 @@ describe("archive.org source (fixtures captured from the phone's network)", () =
   });
 });
 
-describe("engine with ABB blocked (the phone's real network condition)", () => {
-  const arSearch = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/ar-search.json"), "utf8"));
+describe("engine with ABB blocked (no Archive.org substitution)", () => {
   const arMeta = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/ar-metadata.json"), "utf8"));
 
   beforeEach(() => {
@@ -153,39 +152,106 @@ describe("engine with ABB blocked (the phone's real network condition)", () => {
     global.fetch = jest.fn(async (url) => {
       const u = String(url);
       if (abbDown && u.includes("audiobookbay")) throw new TypeError("Network request failed");
-      if (u.includes("advancedsearch")) return { ok: true, status: 200, json: async () => arSearch };
       if (u.includes("/metadata/")) return { ok: true, status: 200, json: async () => arMeta };
-      if (u.includes("itunes.apple.com") || u.includes("openlibrary")) return { ok: false, status: 599, json: async () => ({}), text: async () => "" };
       return { ok: false, status: 599, json: async () => ({}), text: async () => "" };
     });
+    return global.fetch;
   }
 
-  test("search still returns results, flagged Archive.org, plus a warning", async () => {
-    mockFetch({ abbDown: true });
+  test("search rejects with an AudiobookBay explanation, never archive filler", async () => {
+    const f = mockFetch({ abbDown: true });
     const engine = require("../engine");
-    const j = await engine.search("sherlock holmes", 1);
-    expect(j.results.length).toBeGreaterThan(0);
-    expect(j.results.every((r) => r.id.startsWith("arv:"))).toBe(true);
-    expect(j.results.every((r) => r.cached === true)).toBe(true);
-    expect(j.results.every((r) => r.source === "Archive.org")).toBe(true);
-    expect(j.warnings.join(" ")).toMatch(/AudiobookBay/);
+    await expect(engine.search("sherlock holmes", 1)).rejects.toThrow(/AudiobookBay/);
+    // no Archive.org traffic at all — the source is gone from feeds
+    expect(f.mock.calls.every(([u]) => !String(u).includes("advancedsearch"))).toBe(true);
   });
 
-  test("streams for an archive id resolve to direct HTTPS files without TorBox", async () => {
+  test("latest() rejects with an AudiobookBay explanation when ABB is down", async () => {
     mockFetch({ abbDown: true });
     const engine = require("../engine");
-    const j = await engine.search("sherlock holmes", 1);
-    const st = await engine.getStreams(j.results[0].id);
+    await expect(engine.latest(1)).rejects.toThrow(/AudiobookBay/);
+  });
+
+  test("a full ABB timeout trips the circuit breaker for later queries", async () => {
+    const f = mockFetch({ abbDown: true });
+    const engine = require("../engine");
+    // make every ABB fetch hang past the 15 s race window
+    f.mockImplementation(() => new Promise(() => {}));
+    const t0 = Date.now();
+    await expect(engine.search("anything", 1)).rejects.toThrow(/timed out/);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(14000);
+    // second search: breaker already tripped → resolves/rejects without re-hanging on ABB
+    const callsAfterFirst = f.mock.calls.length;
+    await expect(engine.search("anything else", 1)).rejects.toThrow(/ABB skipped/);
+    expect(f.mock.calls.length).toBe(callsAfterFirst);
+  }, 30000);
+
+  test("arv: ids from earlier library saves still stream (decode kept alive)", async () => {
+    mockFetch({ abbDown: true });
+    const engine = require("../engine");
+    const id = encodeArchiveItemId({ archiveId: "advofsherlockholmes_2010_librivox", name: "The Adventures - Arthur Conan Doyle" });
+    const st = await engine.getStreams(id);
     expect(st.ready).toBe(true);
     expect(st.streams.length).toBeGreaterThan(0);
     expect(st.streams[0].url.startsWith("https://archive.org/download/")).toBe(true);
   });
+});
 
-  test("latest() feed answers from archive alone when ABB is down", async () => {
-    mockFetch({ abbDown: true });
+describe("source ranking + Discover browse contract", () => {
+  const arSearch = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/ar-search.json"), "utf8"));
+  const arMeta = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/ar-metadata.json"), "utf8"));
+
+  beforeEach(() => {
+    jest.resetModules();
+    require("../abb")._resetAbbState();
+  });
+
+  function mockNetwork({ luDown = false, isWorks = false } = {}) {
+    global.fetch = jest.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("audiobookbay.lu") && luDown) throw new TypeError("Network request failed");
+      if (u.includes("audiobookbay.is") && !isWorks) throw new TypeError("Network request failed");
+      if (u.includes("audiobookbay") && u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
+      if (u.includes("audiobookbay")) return { ok: true, status: 200, text: async () => listHtml };
+      if (u.includes("advancedsearch")) return { ok: true, status: 200, json: async () => arSearch };
+      if (u.includes("/metadata/")) return { ok: true, status: 200, json: async () => arMeta };
+      return { ok: false, status: 599, json: async () => ({}), text: async () => "" };
+    });
+  }
+
+  test("Discover keeps uncached ABB homepage books even with instant-only on", async () => {
+    jest.doMock("../settings", () => ({
+      getSettings: async () => ({ apiKey: "test-key", abbDomain: "audiobookbay.lu", instantOnly: true }),
+    }));
+    mockNetwork();
     const engine = require("../engine");
     const j = await engine.latest(1);
+    const srcs = j.results.map((r) => r.source);
+    // ABB answered → the feed is PURE AudiobookBay homepage. No free-book filler.
+    expect(srcs.length).toBeGreaterThan(0);
+    expect(srcs.every((s) => s === "AudiobookBay")).toBe(true);
+    // uncached torrents must survive browse filtering (⚡ badge only informs)
+    expect(j.results.some((r) => !r.cached)).toBe(true);
+  });
+
+  test("search with ABB healthy returns AudiobookBay only — no Archive.org mixing", async () => {
+    jest.doMock("../settings", () => ({
+      getSettings: async () => ({ apiKey: "test-key", abbDomain: "audiobookbay.lu", instantOnly: false }),
+    }));
+    mockNetwork();
+    const engine = require("../engine");
+    const j = await engine.search("sherlock holmes", 1);
     expect(j.results.length).toBeGreaterThan(0);
-    expect(j.results[0].id.startsWith("arv:")).toBe(true);
+    expect(j.results.every((r) => r.source === "AudiobookBay")).toBe(true);
+  });
+
+  test("domain chain falls through to audiobookbay.is when .lu is blocked", async () => {
+    jest.doMock("../settings", () => ({
+      getSettings: async () => ({ apiKey: null, abbDomain: "audiobookbay.lu", instantOnly: false }),
+    }));
+    mockNetwork({ luDown: true, isWorks: true });
+    const engine = require("../engine");
+    const j = await engine.search("great expectations", 1);
+    expect(j.results.some((r) => r.source === "AudiobookBay")).toBe(true);
   });
 });

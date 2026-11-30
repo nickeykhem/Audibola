@@ -105,7 +105,7 @@ export default function SearchScreen({ nav, params = {} }) {
     requestGeneration.current += 1;
   }, []);
 
-  // Discover feed: newest ABB listings + archive favourites, page-walkable.
+  // Discover feed: newest AudiobookBay homepage listings, page-walkable.
   const loadFeed = useCallback(async (page = 1, append = false) => {
     setFeedBusy(true);
     setFeedErr(null);
@@ -438,7 +438,7 @@ export default function SearchScreen({ nav, params = {} }) {
 
           <View style={{ marginTop: 8 }}>
             <View style={styles.sectionRow}>
-              <Text style={styles.section}>Latest & free listens</Text>
+              <Text style={styles.section}>Latest additions</Text>
               {feed.length > 0 && !feedBusy ? (
                 <TouchableOpacity onPress={() => loadFeed(1)} accessibilityRole="button" accessibilityLabel="Refresh the feed">
                   <Text style={styles.sectionAction}>Refresh</Text>

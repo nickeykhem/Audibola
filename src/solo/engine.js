@@ -1,27 +1,29 @@
 // src/solo/engine.js — the on-device replacement for the BusTAudio server.
 // Same response shapes the app already consumes from /app/*, produced by the
-// ported modules: abb (torrents → TorBox) + archiveorg (direct files) +
-// torbox (resolve) + covers (art/synopsis).
+// ported modules: abb (torrents → TorBox) + torbox (resolve) + covers.
 //
-// Two sources, deliberately: ABB's host is IP-blocked on some networks (the
-// user's ISP kills it without a proxy, discovered on-device), while
-// archive.org is broadly reachable and needs no relay. Search runs both in
-// parallel and merges; Discover shows "latest" from whichever answers.
-import { searchAudiobookBay, latestAudiobookBay, qualityScore, abbNetworkState, abbDomain } from "./abb";
-import { searchArchiveOrg, expandArchiveItem, probeArchiveOrg } from "./archiveorg";
+// AudiobookBay is THE source. On networks that IP-block ABB the app reports
+// that plainly instead of substituting another catalogue. (Archive.org
+// remains decodeable for books saved to the library in earlier versions —
+// see itemid.js "arv:" — but is no longer searched or browsed.)
+import { searchAudiobookBay, latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS } from "./abb";
+import { expandArchiveItem } from "./archiveorg";
 import { enrichWithin, details as fetchDetails, parseNameParts } from "./covers";
 import { checkCachedMany, resolveStreams, formatBytes, validateKey } from "./torbox";
 import { encodeItemId, encodeArchiveItemId, decodeItemId } from "./itemid";
 import { getSettings } from "./settings";
-import { fetchJson } from "./transport";
 import { withTimeout } from "./cache";
 
 // Hard ceiling on AudiobookBay's whole contribution to a query. On networks
 // that black-hole ABB (the user's home ISP), 3 domains × timeouts can burn
-// ~90s; Archive.org must not be held hostage behind it.
-const ABB_DEADLINE_MS = 12000;
+// ~90s; Archive.org must not be held hostage behind it. A full-window
+// timeout IS the blocked-network signal, so it also trips the breaker in
+// abb.js — later queries skip ABB instantly for 10 min instead of re-paying
+// the wait on every search.
+const ABB_DEADLINE_MS = 15000;
+const ABB_TIMEOUT_MSG = "AudiobookBay timed out (network slow or blocked) — skipped.";
 const abbRaced = (p, fallbackMsg) =>
-  withTimeout(p, ABB_DEADLINE_MS, { items: [], skipped: fallbackMsg });
+  withTimeout(p, ABB_DEADLINE_MS, { items: [], skipped: fallbackMsg, timedOut: true });
 
 function prettyName(raw) {
   return String(raw || "")
@@ -49,27 +51,34 @@ function shapeResult(r) {
 
 // Shared tail: TorBox cache-check the torrent items, rank, attach covers.
 // Archive.org items are always instantly playable (direct HTTPS + Range), so
-// they count as "cached" for the ⚡ badge and survive instant-only.
-async function finalize(items, settings) {
+// they count as "cached" for the ⚡ badge.
+//
+// browse=true (Discover): the AudiobookBay homepage IS the feed — its posts
+// keep homepage order, source-first above the Archive.org favourites tail,
+// and NO instant-only filtering (browsing must show the catalogue, not just
+// what TorBox already holds; playback still resolves via TorBox as before).
+// browse=false (Search): ABB matches rank above Archive matches (like the old
+// Stremio plugin), then cached-first and quality among ABB's own rows.
+async function finalize(items, settings, { browse = false } = {}) {
   let cachedSet = new Set();
   const hashes = items.filter((r) => !r.archiveId).map((r) => r.infohash).filter(Boolean);
   if (settings.apiKey && hashes.length) {
     cachedSet = await checkCachedMany(settings.apiKey, hashes);
   }
   for (const r of items) r.cached = r.archiveId ? true : !!(r.infohash && cachedSet.has(r.infohash));
-  if (settings.instantOnly) items = items.filter((r) => r.cached);
+  if (!browse && settings.instantOnly) items = items.filter((r) => r.cached);
 
   items.sort((a, b) => {
+    const aa = !!a.archiveId;
+    const bb = !!b.archiveId;
+    if (aa !== bb) return aa ? 1 : -1; // ABB torrents first, Archive.org fills below
+    if (aa) return 0; // archive keeps its own source order
+    if (browse) return 0; // homepage curation order is the point of Discover
     if (!!a.cached !== !!b.cached) return a.cached ? -1 : 1;
-    // Torrents rank among themselves by quality; archive items keep source order.
-    if (!a.archiveId && !b.archiveId) {
-      const qa = qualityScore(a);
-      const qb = qualityScore(b);
-      if (qa !== qb) return qb - qa;
-      return (b.seeders || 0) - (a.seeders || 0);
-    }
-    if (!!a.archiveId !== !!b.archiveId) return a.archiveId ? 1 : -1;
-    return 0;
+    const qa = qualityScore(a);
+    const qb = qualityScore(b);
+    if (qa !== qb) return qb - qa;
+    return (b.seeders || 0) - (a.seeders || 0);
   });
 
   const enriched = await enrichWithin(items);
@@ -77,73 +86,71 @@ async function finalize(items, settings) {
 }
 
 // /app/search equivalent → { results: [...], warnings: [...] }
+// AudiobookBay IS the source. No Archive.org mixing: when ABB can't answer,
+// the UI shows the reason instead of unrelated free-book filler.
 export async function search(query, page = 1) {
   const settings = await getSettings();
   const warnings = [];
-  const [abbRes, arRes] = await Promise.allSettled([
-    abbRaced(searchAudiobookBay(settings, query, page), "AudiobookBay timed out (network slow or blocked) — skipped."),
-    searchArchiveOrg(settings, query, page),
-  ]);
-
   let abbItems = [];
-  if (abbRes.status === "fulfilled") {
-    abbItems = abbRes.value.items || [];
-    if (abbRes.value.skipped) warnings.push(abbRes.value.skipped);
-  } else {
-    warnings.push(abbRes.reason?.message || "AudiobookBay failed.");
-  }
-  let arItems = arRes.status === "fulfilled" ? arRes.value || [] : [];
-  if (arRes.status === "rejected") warnings.push(arRes.reason?.message || "Archive.org failed.");
-
-  if (!abbItems.length && !arItems.length) {
-    if (abbRes.status === "rejected" || arRes.status === "rejected") {
-      throw new Error(warnings.join(" "));
+  let abbFailed = false;
+  try {
+    const res = await abbRaced(searchAudiobookBay(settings, query, page), ABB_TIMEOUT_MSG);
+    abbItems = res.items || [];
+    if (res.timedOut) {
+      noteAbbBlocked(ABB_TIMEOUT_MSG, ABB_TIMEOUT_TTL_MS);
+      warnings.push(res.skipped);
+      abbFailed = true;
+    } else if (res.skipped) {
+      warnings.push(res.skipped);
+      abbFailed = true;
     }
-    return { results: [], warnings }; // genuinely no match anywhere
+  } catch (err) {
+    abbFailed = true;
+    if (err?.abbChainFailed) noteAbbBlocked(err.message);
+    warnings.push(err?.message || "AudiobookBay failed.");
   }
-  const results = await finalize([...abbItems, ...arItems], settings);
+
+  if (!abbItems.length) {
+    if (abbFailed) throw new Error(warnings.join(" "));
+    return { results: [], warnings }; // genuinely no match
+  }
+  const results = await finalize(abbItems, settings);
   return { results, warnings };
 }
 
-// Discover feed → { results, warnings }. ABB newest + archive favourites.
+// Discover feed → { results, warnings }. The AudiobookBay homepage, as-is.
 export async function latest(page = 1) {
   const settings = await getSettings();
   const warnings = [];
-  const [abbRes, arRes] = await Promise.allSettled([
-    abbRaced(latestAudiobookBay(settings, page), "AudiobookBay timed out (network slow or blocked) — skipped."),
-    archiveArrivals(page),
-  ]);
-  const abbItems = abbRes.status === "fulfilled" ? abbRes.value.items || [] : [];
-  if (abbRes.status === "fulfilled" && abbRes.value.skipped) warnings.push(abbRes.value.skipped);
-  if (abbRes.status === "rejected") warnings.push(abbRes.reason?.message || "AudiobookBay failed.");
-  const arItems = arRes.status === "fulfilled" ? arRes.value || [] : [];
-  if (arRes.status === "rejected") warnings.push("Archive.org unavailable.");
+  let abbItems = [];
+  let abbFailed = false;
+  try {
+    const res = await abbRaced(latestAudiobookBay(settings, page), ABB_TIMEOUT_MSG);
+    abbItems = res.items || [];
+    if (res.timedOut) {
+      noteAbbBlocked(ABB_TIMEOUT_MSG, ABB_TIMEOUT_TTL_MS);
+      warnings.push(res.skipped);
+      abbFailed = true;
+    } else if (res.skipped) {
+      warnings.push(res.skipped);
+      abbFailed = true;
+    }
+  } catch (err) {
+    abbFailed = true;
+    if (err?.abbChainFailed) noteAbbBlocked(err.message);
+    warnings.push(err?.message || "AudiobookBay failed.");
+  }
 
-  if (!abbItems.length && !arItems.length) throw new Error(warnings.join(" ") || "No sources reachable.");
-  const results = await finalize([...abbItems, ...arItems], settings);
+  if (!abbItems.length) {
+    if (abbFailed) throw new Error(warnings.join(" ") || "AudiobookBay is unreachable from this network.");
+    return { results: [], warnings };
+  }
+  const results = await finalize(abbItems, settings, { browse: true });
   return { results, warnings };
 }
 
-// Most-listened LibriVox uploads, page-walked and expanded to playable files.
-async function archiveArrivals(page = 1) {
-  const rows = 12;
-  const start = (Math.max(1, page) - 1) * rows;
-  const q = 'collection:("librivoxaudio") AND mediatype:audio';
-  const url =
-    "https://archive.org/advancedsearch.php" +
-    `?q=${encodeURIComponent(q)}` +
-    "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator" +
-    `&rows=${rows}&start=${start}&sort%5B%5D=-downloads&sort%5B%5D=identifier&output=json`;
-  const j = await fetchJson(url, { timeoutMs: 12000 });
-  const docs = (j && j.response && j.response.docs) || [];
-  const seeds = docs.map((d) => ({
-    identifier: d.identifier,
-    title: String(d.title || "").split(" / ")[0].trim(),
-    creator: d.creator && !/^(various|unknown)$/i.test(String(d.creator)) ? String(d.creator) : null,
-  }));
-  const settled = await Promise.allSettled(seeds.map((s) => expandArchiveItem(s)));
-  return settled.filter((r) => r.status === "fulfilled" && r.value).map((r) => r.value);
-}
+// Archive.org items saved by earlier versions still resolve for playback via
+// getStreams (see "arv:" handling there); browsing/search never returns them.
 
 // /app/streams/:id equivalent — dispatches by id prefix.
 export async function getStreams(id) {
@@ -203,10 +210,7 @@ export async function getDetails(id) {
 // Health / setup check without a server: which sources can this network reach?
 export async function health() {
   const settings = await getSettings();
-  const [torboxKeyValid, archiveUp] = await Promise.all([
-    settings.apiKey ? validateKey(settings.apiKey) : Promise.resolve(false),
-    probeArchiveOrg(),
-  ]);
+  const torboxKeyValid = settings.apiKey ? await validateKey(settings.apiKey) : false;
   const net = abbNetworkState();
   return {
     ok: true,
@@ -215,7 +219,6 @@ export async function health() {
     torboxKeyValid,
     abbDomain: settings.abbDomain,
     abbStatus: net.down ? "unreachable" : "unknown", // refreshed by real searches
-    archiveStatus: archiveUp ? "up" : "unreachable",
     instantOnly: settings.instantOnly,
   };
 }

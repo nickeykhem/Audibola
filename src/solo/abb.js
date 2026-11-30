@@ -26,7 +26,7 @@ export function abbDomain(settings) {
   return raw.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 }
 
-const FALLBACK_DOMAINS = ["audiobookbay.lu", "audiobookbay.to"];
+const FALLBACK_DOMAINS = ["audiobookbay.lu", "audiobookbay.is", "audiobookbay.to"];
 const DOWN_TTL_MS = 10 * 60 * 1000;
 let downUntil = 0; // whole-chain circuit breaker
 let downReason = "";
@@ -39,6 +39,16 @@ function markDown(reason) {
   downUntil = Date.now() + DOWN_TTL_MS;
   downReason = String(reason || "").slice(0, 160);
 }
+// External trip: the engine's race window expiring is treated the same as an
+// all-domains-refused chain failure — the network can't answer — but with a
+// SHORT penalty (a transient slow answer on a working network must not cage
+// ABB for 10 min). Hard refusals keep the long TTL.
+export function noteAbbBlocked(reason, ttlMs = DOWN_TTL_MS) {
+  downUntil = Date.now() + ttlMs;
+  downReason = String(reason || "").slice(0, 160);
+}
+const TIMEOUT_TTL_MS = 60 * 1000;
+export const ABB_TIMEOUT_TTL_MS = TIMEOUT_TTL_MS;
 export function _resetAbbState() { downUntil = 0; downReason = ""; } // tests
 
 // ---- parsing ----

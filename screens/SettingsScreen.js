@@ -128,8 +128,7 @@ export default function SettingsScreen({ nav }) {
       const r = await health();
       const bits = [];
       bits.push(r && r.torboxKeyValid === true ? "TorBox key valid" : r && r.torboxKeyValid === false ? "TorBox key missing or invalid — add it above (needed for AudiobookBay books only)" : "TorBox not reported");
-      bits.push(r && r.archiveStatus === "up" ? "Archive.org reachable" : "Archive.org unreachable from this network");
-      bits.push(r && r.abbStatus === "unreachable" ? "AudiobookBay: blocked/down here — searches still cover Archive.org" : "AudiobookBay: not probed yet (a search will tell)");
+      bits.push(r && r.abbStatus === "unreachable" ? "AudiobookBay: blocked or down on this network — searches will fail here (mobile data often works)" : "AudiobookBay: not probed yet (a search will tell)");
       setConnectionStatus(bits.join(". ") + ".");
     } catch (_) {
       setConnectionStatus("Could not test right now. Check your connection; downloaded books still work offline.");

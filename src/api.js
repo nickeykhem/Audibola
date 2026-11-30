@@ -21,7 +21,7 @@ export async function search(query, page = 1) {
   }
 }
 
-// latest(page) → Discover feed: newest ABB listings + archive favourites.
+// latest(page) → Discover feed: newest AudiobookBay homepage listings.
 export async function latest(page = 1) {
   try {
     const j = await solo.latest(page);
