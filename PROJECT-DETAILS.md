@@ -6,11 +6,14 @@ runs on the phone. Registered here 2026-11-30; this folder is the catalog copy
 lives at `~/audiobook-lab/BusTAudioBooks-App`.
 
 ## What it does
-- Searches **AudiobookBay** (torrents → TorBox) and **Archive.org** (direct files, no
-  key needed) on-device; results show real book covers (iTunes → GoogleBooks →
-  OpenLibrary cascade).
-- Bottom tabs: **Library / Discover / Settings**. Discover = ABB newest + Archive
-  favourites feed.
+- **AudiobookBay is the sole browse/search source** (torrents → TorBox); results show
+  real book covers (iTunes → GoogleBooks → OpenLibrary cascade). Per user decision
+  2026-11-30 the Archive.org feed was REMOVED ("free book rubbish") — no fallback
+  mixing, even when ABB is unreachable the app says so instead. The archiveorg module
+  stays only so `arv:` ids saved by 4.1.0/4.1.1 still stream from the library.
+- Bottom tabs: **Library / Discover / Settings**. Discover = the ABB homepage, as-is
+  ("LATEST ADDITIONS"); homepage curation order is preserved and instant-only does
+  NOT filter browsing (it is a stream-time policy only).
 - Opens a book into chapter-by-chapter playback with resume (continue where left off).
 - Streams via TorBox CDN links (HTTP 206 range support → chapter markers) or directly
   from archive.org. Downloads for offline use supported.
@@ -30,7 +33,7 @@ lives at `~/audiobook-lab/BusTAudioBooks-App`.
 | File | Role |
 |---|---|
 | `abb.js` | AudiobookBay HTML scrapers (search, latest, detail) |
-| `archiveorg.js` | Archive.org search API + item expansion to direct file chapters |
+| `archiveorg.js` | Archive.org item → direct files; kept ONLY for playback of legacy `arv:` library saves (not searched) |
 | `torbox.js` | TorBox client: magnet add, cached check, stream links |
 | `covers.js` | Cover-art cascade iTunes → GoogleBooks → OpenLibrary |
 | `engine.js` | Orchestrator behind the app's api contract (search/latest/meta/stream/health) |
@@ -42,8 +45,11 @@ lives at `~/audiobook-lab/BusTAudioBooks-App`.
 | `cache.js` | TTL cache + `withTimeout` race helper |
 
 ## Identity & upgrade rules (critical)
-- `app.json` 4.1.0 / `versionCode` **10** / runtimeVersion 4.1.0. Package
+- `app.json` 4.1.2 / `versionCode` **12** / runtimeVersion 4.1.2. Package
   `com.bustaudio.app`.
+- **Version bump pitfall:** android/ is prebuilt, so `android/app/build.gradle`
+  hard-codes `versionCode`/`versionName` — bump BOTH app.json and build.gradle or the
+  APK keeps the old version (build succeeds silently).
 - **Keystore:** `bustaudio-solo.keystore` in repo root (alias `bustsolo`, pass
   `bustsolo2026`), master copy `~/audiobook-lab/bustaudio-solo.keystore`. Wired in
   `android/app/build.gradle` `signingConfigs.solo` — path resolves relative to
@@ -92,11 +98,21 @@ lives at `~/audiobook-lab/BusTAudioBooks-App`.
   "next in series" off (server-only Audible lookups not ported).
 - ABB intermittently redirects `?s=` searches to homepage → transient; retry, or change
   `abbDomain` in Settings. ABB detail pages often lack File Size → 0/'?' normal.
+- ABB host = 176.97.124.219 (UA hosting): `audiobookbay.lu`/`.is`/`.nl` all resolve to
+  it, so domain rotation does NOT diversify routes; only `audiobookbay.to`
+  (162.4.84.240) is on different infra.
+- Network reality (verified 2026-11-30): home Wi-Fi + Mac LAN = TCP black-hole (needs
+  proxy to reach ABB); phone on CMHK mobile = works but INTERMITTENT (fetched ABB at
+  23:35, cert-interstitial/hang by 23:50). Phone Tailscale is not the culprit (no
+  default route through it; MagicDNS resolves ABB correctly).
+- Engine timeouts are tiered: a full 15 s race timeout trips a 60 s SOFT breaker;
+  hard chain failures (all domains refused) trip the 10 min breaker.
 - TorBox stream URLs embed the API key as `?token=` — never screenshot/share app logs.
 
 ## State @ 2026-11-30
-- v4.1.0 / versionCode 10 APK built (arm64) and **installed on the phone**
+- v4.1.2 / versionCode 12 APK built (arm64) and **installed on the phone**
   (adb serial `8a31d1dc`) — upgrade install over previous solo build, same keystore.
-- 392/392 tests passing; bundle export clean; git clean at `f539548`.
+- 396/396 tests passing (new coverage: Discover purity, no-archive-on-block, breaker
+  tiers, `.is` chain fall-through); bundle export clean; git clean at `e5a5dda`.
 - Next candidates (not started): release feed / in-app update check for solo,
   search-result source badges, Windows (desktop/) build of the solo engine.
