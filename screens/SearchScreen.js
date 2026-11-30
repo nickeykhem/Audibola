@@ -5,7 +5,7 @@ import {
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { theme } from "../src/theme";
-import { search } from "../src/api";
+import { search, latest } from "../src/api";
 import { formatBytes, formatDuration } from "../src/format";
 import { audiobookEstimate } from "../src/playback/progressModel";
 import { continueListening, getLibrary, wantToListen } from "../src/library";
@@ -31,6 +31,10 @@ const CATEGORIES = [
 const emptyCache = () => ({ q: "", items: [], searched: false, page: 1, noMore: false });
 let cache = emptyCache();
 
+// Discover feed survives unmount the same way results do; refetch past its TTL.
+let feedCache = { items: [], page: 0, ts: 0, err: null };
+const FEED_TTL = 10 * 60 * 1000;
+
 const RECENT_MAX = 8;
 
 export default function SearchScreen({ nav, params = {} }) {
@@ -48,6 +52,10 @@ export default function SearchScreen({ nav, params = {} }) {
   const [seriesNext, setSeriesNext] = useState([]); // [{ series, book, owned }] for "Continue the series"
   const [news, setNews] = useState([]); // [{ series, book }] for "New in your series"
   const [because, setBecause] = useState(null); // { because, books } for "Because you listened to…"
+  const [feed, setFeed] = useState(feedCache.items);
+  const [feedBusy, setFeedBusy] = useState(false);
+  const [feedErr, setFeedErr] = useState(feedCache.err);
+  const [feedPage, setFeedPage] = useState(feedCache.page);
   const downloads = useDownloads();
   const topPad = useScreenPad();
   const snapshot = usePlaybackSnapshot();
@@ -96,6 +104,33 @@ export default function SearchScreen({ nav, params = {} }) {
   useEffect(() => () => {
     requestGeneration.current += 1;
   }, []);
+
+  // Discover feed: newest ABB listings + archive favourites, page-walkable.
+  const loadFeed = useCallback(async (page = 1, append = false) => {
+    setFeedBusy(true);
+    setFeedErr(null);
+    try {
+      const items = await latest(page);
+      setFeed((cur) => {
+        const base = append ? cur : [];
+        const seen = new Set(base.map((b) => b.id));
+        const next = [...base, ...items.filter((it) => it && it.id && !seen.has(it.id))];
+        feedCache = { items: next, page, ts: Date.now(), err: null };
+        return next;
+      });
+      setFeedPage(page);
+    } catch (e) {
+      const msg = (e && e.message) || "Couldn't load the latest books.";
+      setFeedErr(msg);
+      if (!append) feedCache = { ...feedCache, err: msg };
+    } finally {
+      setFeedBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!feedCache.items.length || Date.now() - feedCache.ts > FEED_TTL) loadFeed(1);
+  }, [loadFeed]);
 
   async function rememberSearch(query) {
     // Category chips aren't "searches" worth remembering.
@@ -401,6 +436,50 @@ export default function SearchScreen({ nav, params = {} }) {
             ))}
           </View>
 
+          <View style={{ marginTop: 8 }}>
+            <View style={styles.sectionRow}>
+              <Text style={styles.section}>Latest & free listens</Text>
+              {feed.length > 0 && !feedBusy ? (
+                <TouchableOpacity onPress={() => loadFeed(1)} accessibilityRole="button" accessibilityLabel="Refresh the feed">
+                  <Text style={styles.sectionAction}>Refresh</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            {feedBusy && feed.length === 0 ? (
+              <SkeletonRows />
+            ) : feedErr && feed.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <Text style={styles.err}>{feedErr}</Text>
+                <TouchableOpacity style={styles.retry} onPress={() => loadFeed(1)}>
+                  <Text style={styles.retryTxt}>Try again</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={styles.feedGrid}>
+                {feed.map((b) => (
+                  <TouchableOpacity
+                    key={b.id}
+                    style={styles.feedCell}
+                    onPress={() => nav.navigate("book", { item: b })}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${b.title}${b.author ? ` by ${b.author}` : ""}. Opens the book`}
+                  >
+                    <CoverArt uri={b.poster} size={150} radius={10} />
+                    <Text style={styles.feedTitle} numberOfLines={2}>{b.title}</Text>
+                    <Text style={styles.feedMeta} numberOfLines={1}>
+                      {[b.source, b.cached ? "⚡ instant" : null].filter(Boolean).join(" · ")}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+            {feed.length > 0 ? (
+              <TouchableOpacity style={styles.feedMore} onPress={() => loadFeed(feedPage + 1, true)} disabled={feedBusy}>
+                <Text style={styles.retryTxt}>{feedBusy ? "Loading…" : "Show more"}</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
           {cont.length === 0 && (
             <View style={styles.emptyBox}>
               <NoteGlyph size={38} color={theme.border} />
@@ -623,6 +702,11 @@ const styles = StyleSheet.create({
   sectionRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" },
   sectionAction: { color: theme.accent, fontSize: 12, fontWeight: "600" },
   contCard: { width: 120 },
+  feedGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between" },
+  feedCell: { width: "48%", marginBottom: 16 },
+  feedTitle: { color: theme.text, fontSize: 13, marginTop: 6 },
+  feedMeta: { color: theme.dim, fontSize: 11, marginTop: 2 },
+  feedMore: { alignSelf: "center", marginTop: 4, marginBottom: 8, paddingHorizontal: 18, paddingVertical: 8, borderRadius: 10, backgroundColor: theme.card },
   savedCard: { width: 96 },
   hero: { borderRadius: 16, overflow: "hidden", borderWidth: 1, borderColor: "#ffffff1a", padding: 14, marginTop: 8, backgroundColor: theme.card },
   heroKicker: { color: theme.sub, fontSize: 11, fontWeight: "800", letterSpacing: 1.2, marginBottom: 10 },

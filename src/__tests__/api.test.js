@@ -1,31 +1,61 @@
-/* global test, beforeEach */
-jest.mock("../config", () => ({ getPrefix: jest.fn(async () => "https://host/cfg") }));
-const { search, getStreams } = require("../api");
-
-const respond = (status, body) => jest.fn(async () => ({
-  ok: status >= 200 && status < 300, status,
-  json: async () => { if (body === undefined) throw new Error("not json"); return body; },
+/* global test, beforeEach, jest */
+// Solo-mode contract tests: api.* keeps the shapes/behaviours the UI expects
+// while the engine runs on-device (engine + network mocked here).
+jest.mock("../solo/engine", () => ({
+  search: jest.fn(),
+  getStreams: jest.fn(),
+  getDetails: jest.fn(),
+  health: jest.fn(),
 }));
+jest.mock("../solo/settings", () => ({
+  getTorboxKey: jest.fn(async () => "k"),
+  getSettings: jest.fn(async () => ({ apiKey: "k", abbDomain: "audiobookbay.lu", instantOnly: false })),
+  saveTorboxKey: jest.fn(),
+  saveAbbDomain: jest.fn(),
+  saveInstantOnly: jest.fn(),
+  isConfigured: jest.fn(async () => true),
+}));
+const engine = require("../solo/engine");
+const api = require("../api");
 
-beforeEach(() => { global.fetch = undefined; });
-
-test("server explanations reach the user instead of 'HTTP 503'", async () => {
-  global.fetch = respond(503, { results: [], error: "Search is unavailable right now — AudiobookBay: Cloudflare challenge" });
-  await expect(search("dune")).rejects.toThrow("Search is unavailable right now — AudiobookBay: Cloudflare challenge");
-  global.fetch = respond(502, { ready: false, streams: [], status: "createTorrent failed: invalid magnet" });
-  await expect(getStreams("id")).rejects.toThrow("createTorrent failed: invalid magnet");
+beforeEach(() => {
+  engine.search.mockReset();
+  engine.getStreams.mockReset();
+  engine.getDetails.mockReset();
+  engine.health.mockReset();
 });
 
-test("bodies without a message keep the status code", async () => {
-  global.fetch = respond(500);
-  await expect(search("dune")).rejects.toThrow("Server error (HTTP 500)");
-  global.fetch = respond(403, { err: "Invalid token" });
-  await expect(search("dune")).rejects.toThrow(/access token/);
+test("empty query never hits the network", async () => {
+  expect(await api.search("   ")).toEqual([]);
+  expect(engine.search).not.toHaveBeenCalled();
 });
 
-test("no connection and timeouts read as plain advice", async () => {
-  global.fetch = jest.fn(async () => { throw new TypeError("Network request failed"); });
-  await expect(search("dune")).rejects.toThrow("Can't reach your BusTAudio server. Check your connection — downloaded books still play from the Library.");
-  global.fetch = jest.fn(async () => { const e = new Error("Aborted"); e.name = "AbortError"; throw e; });
-  await expect(getStreams("id")).rejects.toThrow("Your server took too long to answer.");
+test("search unwraps results and keeps engine explanations", async () => {
+  engine.search.mockResolvedValueOnce({ results: [{ id: "tbab:x", title: "Dune" }] });
+  expect(await api.search("dune")).toEqual([{ id: "tbab:x", title: "Dune" }]);
+  engine.search.mockRejectedValueOnce(new Error("AudiobookBay is behind a Cloudflare challenge right now."));
+  await expect(api.search("dune")).rejects.toThrow("Cloudflare");
+});
+
+test("getStreams passes the id through and reads as advice on failure", async () => {
+  engine.getStreams.mockResolvedValueOnce({ ready: true, streams: [{ url: "https://cdn/f.mp3" }] });
+  expect(await api.getStreams("tbab:abc")).toEqual({ ready: true, streams: [{ url: "https://cdn/f.mp3" }] });
+  engine.getStreams.mockRejectedValueOnce(new Error("Add your TorBox API key first (Settings → Connection)."));
+  await expect(api.getStreams("tbab:abc")).rejects.toThrow(/TorBox API key/);
+});
+
+test("getDetails is best-effort: failures resolve to blanks, not throws", async () => {
+  engine.getDetails.mockRejectedValueOnce(new Error("boom"));
+  expect(await api.getDetails("tbab:x")).toEqual({ title: null, description: null, genre: null, year: null, author: null });
+});
+
+test("server-only features degrade to null (UI hides those rows)", async () => {
+  expect(await api.getSeries("tbab:x")).toBeNull();
+  expect(await api.getSimilar("tbab:x")).toBeNull();
+  expect(await api.appVersion()).toBeNull();
+});
+
+test("health reports solo status without any HTTP server", async () => {
+  engine.health.mockResolvedValueOnce({ ok: true, mode: "solo", torboxKeyValid: true });
+  expect(await api.health()).toEqual({ ok: true, mode: "solo", torboxKeyValid: true });
 });

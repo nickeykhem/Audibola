@@ -850,9 +850,9 @@ test("connection testing reports an invalid key and can be retried", async () =>
   api.health.mockResolvedValueOnce({ ok: true, torboxKeyValid: false }).mockResolvedValueOnce({ ok: true, torboxKeyValid: true });
   await render(<SettingsScreen nav={nav} />);
   await fireEvent.press(await screen.findByText("Test connection"));
-  expect(await screen.findByText("Server reached, but the TorBox key is invalid. Replace your install link.")).toBeTruthy();
+  expect(await screen.findByText(/TorBox key missing or invalid/)).toBeTruthy();
   await fireEvent.press(screen.getByText("Test connection"));
-  expect(await screen.findByText("Connected. Your server and TorBox key are ready.")).toBeTruthy();
+  expect(await screen.findByText(/TorBox key valid/)).toBeTruthy();
 });
 
 test("the player exposes the current part title before opening the parts sheet", async () => {

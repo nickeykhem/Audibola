@@ -1,71 +1,77 @@
-// src/api.js — talks to the BusTAudio backend's /app endpoints.
-import { getPrefix } from "./config";
+// src/api.js — SOLO BUILD: the same public surface as the server-backed app,
+// but search/streams/details run ON-DEVICE via src/solo (AudiobookBay scraper
+// + TorBox client + cover lookups). No server, no install link.
+import { getTorboxKey } from "./solo/settings";
+import * as solo from "./solo/engine";
 
-async function req(path, { timeout = 20000, prefixOverride } = {}) {
-  const prefix = prefixOverride || (await getPrefix());
-  if (!prefix) throw new Error("Not configured");
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeout);
+// search(query, page) → [{ id, type, title, author, poster, format, bitrate, size, sizeText, cached }]
+export async function search(query, page = 1) {
+  const q = String(query || "").trim();
+  if (!q) return [];
   try {
-    let res;
-    try {
-      res = await fetch(prefix + path, { signal: ctrl.signal });
-    } catch (e) {
-      // fetch itself failed: no answer at all. Say so in words people can act
-      // on, instead of "Network request failed" / "Aborted".
-      if (e && e.name === "AbortError") throw new Error("Your server took too long to answer. Try again in a moment.");
-      throw new Error("Can't reach your BusTAudio server. Check your connection — downloaded books still play from the Library.");
-    }
-    if (res.status === 403) throw new Error("The server rejected this link's access token — ask whoever runs it for a new install link.");
-    if (!res.ok) {
-      // The server explains failures in the body ({ error } or { status }),
-      // e.g. "Search is unavailable right now — AudiobookBay: … Cloudflare …".
-      let message = null;
-      try {
-        const body = await res.json();
-        message = [body && body.error, body && body.err, body && body.status].find((m) => typeof m === "string" && m);
-      } catch (_) {
-        /* not JSON */
-      }
-      throw new Error(message || `Server error (HTTP ${res.status})`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(t);
+    const j = await solo.search(q, page);
+    return (j && j.results) || [];
+  } catch (e) {
+    // Preserve the old contract: throw readable messages the UI can surface.
+    const msg = (e && e.message) || "";
+    throw new Error(
+      msg ||
+        "Search failed. Check your connection and that your TorBox key is set in Settings."
+    );
   }
 }
 
-export async function search(query, page = 1) {
-  const j = await req(`/app/search?q=${encodeURIComponent(query)}&page=${page}`);
-  return (j && j.results) || [];
+// latest(page) → Discover feed: newest ABB listings + archive favourites.
+export async function latest(page = 1) {
+  try {
+    const j = await solo.latest(page);
+    return (j && j.results) || [];
+  } catch (e) {
+    throw new Error((e && e.message) || "Couldn't reach any book source.");
+  }
 }
 
+// getStreams(id) → { ready, status, title, type, format, bitrate, streams:[{title,url,filename,size}] }
 export async function getStreams(id) {
-  return req(`/app/streams/${encodeURIComponent(id)}`, { timeout: 45000 });
+  try {
+    return await solo.getStreams(id);
+  } catch (e) {
+    const msg = (e && e.message) || "";
+    throw new Error(msg || "TorBox could not prepare this book. Try another result.");
+  }
 }
 
-// Pass a prefix to validate a server before saving it (SetupScreen).
-export async function health(prefixOverride) {
-  return req(`/health`, { timeout: 10000, prefixOverride });
+// health() — solo: { ok, mode:"solo", torboxKeyValid, abbDomain, instantOnly }
+export async function health() {
+  return solo.health();
 }
 
-// Synopsis / genre / year for the book page (server 3.0+; older servers 404).
+// getDetails(id) → { title, description, genre, year, author } (fields may be null)
 export async function getDetails(id) {
-  return req(`/app/details/${encodeURIComponent(id)}`, { timeout: 12000 });
+  try {
+    return await solo.getDetails(id);
+  } catch (_) {
+    return { title: null, description: null, genre: null, year: null, author: null };
+  }
 }
 
-// The book's series and what comes next (server 3.1+; older servers 404).
-export async function getSeries(id) {
-  const j = await req(`/app/series/${encodeURIComponent(id)}`, { timeout: 15000 });
-  return (j && j.series) || null;
+// Series/similar were server-side Audible lookups. Not ported to solo yet —
+// return null so the UI hides those rows (same as an older server's 404 path).
+export async function getSeries() {
+  return null;
+}
+export async function getSimilar() {
+  return null;
 }
 
-// "Because you listened to…" suggestions (server 3.2+; older servers 404).
-export async function getSimilar(id) {
-  const j = await req(`/app/similar/${encodeURIComponent(id)}`, { timeout: 15000 });
-  return (j && j.similar) || null;
-}
-
+// No server to ask for APK updates in solo mode; updates come from GitHub directly.
 export async function appVersion() {
-  return req(`/app/version`, { timeout: 10000 });
+  return null;
 }
+
+// ---- solo helpers used by Setup/Settings screens ----
+export async function isConfigured() {
+  return !!(await getTorboxKey());
+}
+export { saveTorboxKey, saveAbbDomain, saveInstantOnly, getSettings } from "./solo/settings";
+export { setChallengeHandler } from "./solo/transport";

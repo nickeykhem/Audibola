@@ -161,6 +161,31 @@ export function HomeIcon({ size = 22, color = theme.sub }) {
   );
 }
 
+// Compass — Discover tab: ring + needle.
+export function CompassIcon({ size = 22, color = theme.sub }) {
+  const ring = size * 0.86;
+  const needle = size * 0.4;
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      <View style={{ width: ring, height: ring, borderRadius: ring / 2, borderWidth: Math.max(1.6, size * 0.08), borderColor: color, alignItems: "center", justifyContent: "center" }}>
+        <View
+          style={{
+            width: 0, height: 0,
+            borderTopWidth: needle,
+            borderLeftWidth: needle * 0.34,
+            borderRightWidth: needle * 0.34,
+            borderTopColor: color,
+            borderLeftColor: "transparent",
+            borderRightColor: "transparent",
+            transform: [{ rotate: "32deg" }],
+            marginTop: -size * 0.06,
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
 // Vertical "more" dots.
 export function DotsIcon({ size = 18, color = theme.dim }) {
   const d = Math.max(3, Math.round(size * 0.16));

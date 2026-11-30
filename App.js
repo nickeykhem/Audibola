@@ -9,6 +9,8 @@ import { useIsPlaying, useActiveMediaItem, useProgress } from "@rntp/player";
 
 import { theme } from "./src/theme";
 import { getPrefix } from "./src/config";
+import { isConfigured } from "./src/api";
+import ChallengeSolver from "./src/solo/ChallengeSolver";
 import { setupPlayer, checkpointPlayback, closeBook, pause, play, seekBy, usePlaybackSnapshot, refreshCarBrowse } from "./src/player";
 import { subscribe as subscribeDownloads } from "./src/downloadStore";
 import { registerBackgroundCheck } from "./src/backgroundCheck";
@@ -22,7 +24,7 @@ import { checkWaiting } from "./src/waiting";
 import { useToast } from "./src/toast";
 import { PlayPauseIcon, CoverArt, useClock } from "./src/ui";
 import { formatTime } from "./src/format";
-import { HomeIcon, LibraryIcon, SlidersIcon, JumpIcon } from "./src/icons";
+import { CompassIcon, LibraryIcon, SlidersIcon, JumpIcon } from "./src/icons";
 import { STATUS_PAD, LayoutContext, tabBarMetrics } from "./src/layout";
 import { AppErrorBoundary } from "./src/components/AppErrorBoundary";
 import { WhatsNewSheet } from "./src/components/WhatsNewSheet";
@@ -80,11 +82,11 @@ function Application() {
   useEffect(() => {
     (async () => {
       const startup = await initializeApplication();
-      const prefix = await getPrefix();
-      reset(prefix ? "search" : "setup");
+      const ready = await isConfigured();
+      reset(ready ? "search" : "setup");
       setBooting(false);
       // After an update, once: what's new. A fresh install has nothing to compare.
-      if (!prefix) markWhatsNewSeen();
+      if (!ready) markWhatsNewSeen();
       else if (await whatsNewPending()) setWhatsNew(true);
       // Housekeeping waits for the background start-up (download resume) so
       // it never races the jobs being re-attached.
@@ -144,17 +146,15 @@ function Application() {
         /* offline / no update server — ignore */
       }
     }
-    // Native (APK) update: ask the backend if a newer APK exists.
+    // Native (APK) update: solo build checks nothing remotely per-launch.
     try {
-      const prefix = await getPrefix();
-      if (!prefix) return;
       const info = await appVersion();
       const mine = (Constants.expoConfig && Constants.expoConfig.version) || "0.0.0";
       if (info && info.apkUrl && info.latestVersion && cmpVersion(mine, info.latestVersion) < 0) {
         setNativeUpdate(info);
       }
     } catch (_) {
-      /* not configured yet / offline — ignore */
+      /* offline / no update info — ignore */
     }
   }, []);
 
@@ -257,6 +257,7 @@ function Application() {
       </LayoutContext.Provider>
       {showTabs && <TabBar current={top.name} bottomInset={insets.bottom} onTab={(name) => top.name !== name && reset(name)} />}
       <WhatsNewSheet visible={whatsNew} onClose={() => { setWhatsNew(false); markWhatsNewSeen(); }} />
+      <ChallengeSolver />
     </View>
   );
 }
@@ -293,8 +294,8 @@ function UpdateBar({ text, action, onPress, onDismiss }) {
 }
 
 const TABS = [
-  { name: "search", label: "Home", Icon: HomeIcon },
   { name: "library", label: "Library", Icon: LibraryIcon },
+  { name: "search", label: "Discover", Icon: CompassIcon },
   { name: "settings", label: "Settings", Icon: SlidersIcon },
 ];
 

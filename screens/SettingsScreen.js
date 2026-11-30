@@ -4,6 +4,7 @@ import Constants from "expo-constants";
 import * as Updates from "expo-updates";
 import { theme, ACCENTS, appliedAccent, storedAccent, saveAccent } from "../src/theme";
 import { getPrefix, clearPrefix } from "../src/config";
+import { getSettings as getSoloSettings, saveTorboxKey, saveAbbDomain, saveInstantOnly } from "../src/solo/settings";
 import { accountBridge } from "../src/account";
 import { appVersion, health } from "../src/api";
 import { cmpVersion } from "../src/version";
@@ -27,6 +28,17 @@ export default function SettingsScreen({ nav }) {
   const settings = useSettings();
   const topPad = useScreenPad();
   const [server, setServer] = useState("");
+  const [solo, setSolo] = useState({ apiKey: "", abbDomain: "audiobookbay.lu", instantOnly: false });
+  useEffect(() => {
+    getSoloSettings().then(setSolo).catch(() => {});
+  }, []);
+  async function updateSolo(patch) {
+    const next = { ...solo, ...patch };
+    setSolo(next);
+    if ("apiKey" in patch) await saveTorboxKey(next.apiKey.trim());
+    if ("abbDomain" in patch) await saveAbbDomain(next.abbDomain.trim());
+    if ("instantOnly" in patch) await saveInstantOnly(next.instantOnly);
+  }
   const [checking, setChecking] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState(null);
@@ -113,14 +125,14 @@ export default function SettingsScreen({ nav }) {
     setTestingConnection(true);
     setConnectionStatus(null);
     try {
-      const result = await health();
-      setConnectionStatus(result && result.torboxKeyValid === false
-        ? "Server reached, but the TorBox key is invalid. Replace your install link."
-        : result && result.torboxKeyValid === true
-          ? "Connected. Your server and TorBox key are ready."
-          : "Server connected. This server does not report TorBox key status.");
+      const r = await health();
+      const bits = [];
+      bits.push(r && r.torboxKeyValid === true ? "TorBox key valid" : r && r.torboxKeyValid === false ? "TorBox key missing or invalid — add it above (needed for AudiobookBay books only)" : "TorBox not reported");
+      bits.push(r && r.archiveStatus === "up" ? "Archive.org reachable" : "Archive.org unreachable from this network");
+      bits.push(r && r.abbStatus === "unreachable" ? "AudiobookBay: blocked/down here — searches still cover Archive.org" : "AudiobookBay: not probed yet (a search will tell)");
+      setConnectionStatus(bits.join(". ") + ".");
     } catch (_) {
-      setConnectionStatus("Could not connect. Check your connection and install link, then try again. Downloaded books still work offline.");
+      setConnectionStatus("Could not test right now. Check your connection; downloaded books still work offline.");
     } finally {
       setTestingConnection(false);
     }
@@ -187,11 +199,17 @@ export default function SettingsScreen({ nav }) {
   }
 
   function changeServer() {
-    Alert.alert("Change server?", "This disconnects the app so you can paste a new install link.", [
+    Alert.alert("Disconnect?", "This clears your TorBox key from the app.", [
       { text: "Cancel", style: "cancel" },
       {
         text: "Disconnect", style: "destructive",
-        onPress: async () => { await accountBridge.signOut(); await clearPrefix(); nav.reset("setup"); },
+        onPress: async () => {
+          await accountBridge.signOut().catch(() => {});
+          await saveTorboxKey("");
+          await clearPrefix().catch(() => {});
+          setSolo((s) => ({ ...s, apiKey: "", keyDraft: "" }));
+          nav.reset("setup");
+        },
       },
     ]);
   }
@@ -410,7 +428,41 @@ export default function SettingsScreen({ nav }) {
 
         <Text style={styles.sectionHead} accessibilityRole="header" onLayout={(event) => { sectionOffsets.current["Connection"] = event.nativeEvent.layout.y; }}>Connection</Text>
         <View style={styles.card}>
-          <Row label="Connected to" value={server || "—"} />
+          <Text style={styles.cardNote}>Runs entirely on this phone — no server.</Text>
+          <Row label="TorBox key" value={solo.apiKey ? `${solo.apiKey.slice(0, 4)}…${solo.apiKey.slice(-4)}` : "not set"} />
+          <TextInput
+            style={styles.soloInput}
+            placeholder="Replace TorBox API key…"
+            placeholderTextColor={theme.dim}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+            value={solo.keyDraft || ""}
+            onChangeText={(t) => setSolo((s) => ({ ...s, keyDraft: t }))}
+            accessibilityLabel="TorBox API key"
+          />
+          {solo.keyDraft ? (
+            <TouchableOpacity style={styles.inlineBtn} onPress={() => { updateSolo({ apiKey: solo.keyDraft, keyDraft: "" }); }}>
+              <Text style={[styles.inlineBtnTxt, { color: theme.accent }]}>Save key</Text>
+            </TouchableOpacity>
+          ) : null}
+          <Divider />
+          <Text style={styles.cardLabel}>AudiobookBay domain</Text>
+          <TextInput
+            style={styles.soloInput}
+            placeholder="audiobookbay.lu"
+            placeholderTextColor={theme.dim}
+            autoCapitalize="none"
+            autoCorrect={false}
+            value={solo.abbDomain}
+            onChangeText={(t) => setSolo((s) => ({ ...s, abbDomain: t }))}
+            onEndEditing={() => updateSolo({ abbDomain: solo.abbDomain })}
+            accessibilityLabel="AudiobookBay domain"
+          />
+          <View style={styles.soloRow}>
+            <Text style={{ color: theme.text, flex: 1 }}>Instant streaming only</Text>
+            <Switch value={!!solo.instantOnly} onValueChange={(v) => updateSolo({ instantOnly: v })} trackColor={{ true: theme.accent }} />
+          </View>
           <Divider />
           <TouchableOpacity style={styles.inlineBtn} onPress={testConnection} disabled={testingConnection} accessibilityRole="button" accessibilityState={{ busy: testingConnection, disabled: testingConnection }}>
             {testingConnection ? <ActivityIndicator color={theme.accent} /> : <Text style={[styles.inlineBtnTxt, { color: theme.accent }]}>Test connection</Text>}
@@ -418,7 +470,7 @@ export default function SettingsScreen({ nav }) {
           {connectionStatus ? <Text style={styles.cardNote} accessibilityLiveRegion="polite">{connectionStatus}</Text> : null}
           <Divider />
           <TouchableOpacity style={styles.inlineBtn} onPress={changeServer}>
-            <Text style={styles.inlineBtnTxt}>Change server / disconnect</Text>
+            <Text style={styles.inlineBtnTxt}>Disconnect (clear key)</Text>
           </TouchableOpacity>
         </View>
 
@@ -571,6 +623,12 @@ const styles = StyleSheet.create({
   chipTxt: { color: theme.sub, fontWeight: "600", fontSize: 13 },
   chipTxtActive: { color: "#fff" },
   inlineBtn: { minHeight: 48, paddingVertical: 13, alignItems: "flex-start" },
+  soloInput: {
+    backgroundColor: theme.bg, color: theme.text, borderWidth: 1, borderColor: theme.border,
+    borderRadius: 10, padding: 12, minHeight: 48, marginTop: 8,
+  },
+  soloRow: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 14 },
+  cardLabel: { color: theme.text, fontWeight: "700", marginTop: 14 },
   inlineBtnTxt: { color: theme.warn, fontWeight: "600" },
   cardNote: { color: theme.dim, fontSize: 12, lineHeight: 17, paddingVertical: 12 },
   sheetNote: { color: theme.dim, fontSize: 12, marginBottom: 10, paddingHorizontal: 4 },
