@@ -371,3 +371,76 @@ describe("instant-only override (start TorBox download anyway)", () => {
     expect(calls.some((c) => c.u.includes("createtorrent"))).toBe(true);
   });
 });
+
+describe("ABB politeness pass (2026-12): lowercase, pacing, RSS latest", () => {
+  beforeEach(() => {
+    jest.resetModules();
+    require("../abb")._resetAbbState();
+    require("../transport").setChallengeHandler(null);
+  });
+
+  const feedXml = [
+    '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>AudioBook Bay (ABB)</title>',
+    "<item><title><![CDATA[Test Book - Test Author [MP3]]]></title><link>https://audiobookbay.lu/abss/test-book/</link></item>",
+    "<item><title>Another &amp; More - Some Author</title><link>https://audiobookbay.lu/abss/another-more/</link></item>",
+    "</channel></rss>",
+  ].join("");
+
+  test("search query is lowercased before it hits ?s=", async () => {
+    const f = jest.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
+      return { ok: true, status: 200, text: async () => listHtml };
+    });
+    global.fetch = f;
+    const abb = require("../abb");
+    const res = await abb.searchAudiobookBay({ abbDomain: "audiobookbay.lu" }, "The Name of the Wind", 1);
+    expect(String(f.mock.calls[0][0])).toContain("?s=the%20name%20of%20the%20wind");
+    expect(res.items.length).toBeGreaterThan(0);
+  }, 20000);
+
+  test("persistent homepage redirect surfaces as a cooldown error, never archive noise", async () => {
+    const noMarker = listHtml.replace(/archiveTitle/g, "otherMarker");
+    global.fetch = jest.fn(async () => ({ ok: true, status: 200, text: async () => noMarker }));
+    const abb = require("../abb");
+    await expect(abb.searchAudiobookBay({ abbDomain: "audiobookbay.lu" }, "dune", 1)).rejects.toThrow(/redirecting searches/i);
+  });
+
+  test("latest() reads the /feed RSS and does not touch the homepage", async () => {
+    const f = jest.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("/feed")) return { ok: true, status: 200, text: async () => feedXml };
+      if (u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
+      throw new Error(`unexpected fetch: ${u}`); // homepage must stay untouched
+    });
+    global.fetch = f;
+    const abb = require("../abb");
+    const res = await abb.latestAudiobookBay({ abbDomain: "audiobookbay.lu" }, 1);
+    expect(String(f.mock.calls[0][0])).toBe("https://audiobookbay.lu/feed");
+    expect(res.items.length).toBe(2);
+    expect(res.items.some((i) => i.name === "Another & More - Some Author")).toBe(true);
+  }, 15000);
+
+  test("latest() falls back to the homepage when the feed does not parse", async () => {
+    const f = jest.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
+      return { ok: true, status: 200, text: async () => listHtml }; // HTML for /feed too → 0 items
+    });
+    global.fetch = f;
+    const abb = require("../abb");
+    const res = await abb.latestAudiobookBay({ abbDomain: "audiobookbay.lu" }, 1);
+    const urls = f.mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.endsWith("/feed"))).toBe(true); // feed tried first
+    expect(urls.some((u) => u === "https://audiobookbay.lu/")).toBe(true); // homepage fallback used
+    expect(res.items.length).toBeGreaterThan(0);
+  }, 20000);
+
+  test("parseAbbFeed decodes CDATA/entities and rewrites hosts to the serving domain", () => {
+    const { parseAbbFeed } = require("../abb");
+    const rows = parseAbbFeed(feedXml, "audiobookbay.is");
+    expect(rows.length).toBe(2);
+    expect(rows[0].detailUrl).toBe("https://audiobookbay.is/abss/test-book/");
+    expect(rows[1].title).toBe("Another & More - Some Author");
+  });
+});

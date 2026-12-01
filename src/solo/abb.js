@@ -6,20 +6,41 @@
 // - Only <div class="postTitle"> rows count as listings. Sidebar widgets also
 //   emit bookmark links (20 of them on a live search page) — counting those
 //   made "latest" feeds show popular-but-unrelated books.
-// - A search that answers without the archiveTitle marker was redirected to
-//   the homepage. That used to return homepage noise as "results"; now it
-//   surfaces as an error the UI can show.
+// - A search query containing ANY CAPITAL LETTER gets 301-redirected to the
+//   homepage (verified live 2026-12-01) — queries are lowercased before
+//   hitting ?s=. A redirect without a capital in the query is the homepage
+//   fallback below; a real search page carries the archiveTitle marker.
 // - When every detail fetch fails that is a network block, not "no results" —
 //   throw so the app says so instead of lying.
 // - The whole host is IP-blocked on some ISPs. Try the user domain, then .lu,
 //   then .to; after a full miss, remember "ABB down" for 10 minutes so other
 //   sources answer immediately.
+// - Politeness IS availability: the site IP-bans bursty clients for 4–7 days
+//   and shares carrier-NAT IPs. Every ABB request goes through ONE serial,
+//   spaced queue (fetchAbb below) — lists cache 10 min, book pages (whose
+//   info hash IS the magnet) cache 24 h.
 import { TTLCache, pLimit } from "./cache";
 import { fetchHtml } from "./transport";
 
-const listCache = new TTLCache(5 * 60 * 1000, 200);
-const detailCache = new TTLCache(60 * 60 * 1000, 1000);
-const limitAbb = pLimit(5);
+const listCache = new TTLCache(10 * 60 * 1000, 200);
+const detailCache = new TTLCache(24 * 60 * 60 * 1000, 1000);
+
+// Single choke point for ALL ABB traffic: requests START at least MIN_GAP_MS
+// apart and at most two run concurrently. ABB's ban trigger is burst
+// traffic (16 tabs at once), not steady low-rate browsing — this keeps the
+// arrival rate ~5 req/s max 2 in flight, far under the radar, while still
+// finishing a 13-request search inside the engine's 15 s race on slow links.
+const limitAbb = pLimit(2);
+const MIN_GAP_MS = 200;
+let nextSlotAt = 0;
+function fetchAbb(url, opts) {
+  // Slot is reserved at CALL time (not start time) so the gap paces request
+  // STARTS even while earlier requests are still in flight.
+  const wait = Math.max(0, nextSlotAt - Date.now());
+  nextSlotAt = Math.max(nextSlotAt, Date.now()) + MIN_GAP_MS;
+  const run = () => limitAbb(fetchHtml)(url, opts);
+  return wait > 0 ? new Promise((r) => setTimeout(r, wait)).then(run) : run();
+}
 
 export function abbDomain(settings) {
   const raw = String(settings.abbDomain || "audiobookbay.lu").trim();
@@ -92,6 +113,34 @@ export function parseAbbList(html, domain) {
   return out;
 }
 
+// WordPress RSS feed (/feed) — a much lighter "latest additions" source than
+// the homepage (~15 KB vs ~35 KB+ of HTML). Titles may be CDATA-wrapped and
+// entities; links are absolute on the site's configured home domain and are
+// rewritten to the domain that actually served us (detail pages must live on
+// the same chain member whose hrefs resolve).
+function unwrapCdata(s) {
+  const m = /<!\[CDATA\[([\s\S]*?)\]\]>/i.exec(s || "");
+  return m ? m[1] : s;
+}
+export function parseAbbFeed(xml, domain) {
+  const out = [];
+  const seen = new Set();
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let m;
+  while ((m = itemRe.exec(xml || "")) !== null) {
+    const body = m[1];
+    const t = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const l = body.match(/<link[^>]*>([\s\S]*?)<\/link>/i);
+    if (!t || !l) continue;
+    const title = clean(unwrapCdata(t[1]));
+    const href = clean(unwrapCdata(l[1])).replace(/^https?:\/\/[^/]+/i, `https://${domain}`);
+    if (!title || !/\/(abss|audio-books)\//.test(href) || seen.has(href)) continue;
+    seen.add(href);
+    out.push({ title, detailUrl: href });
+  }
+  return out;
+}
+
 // Marker that the HTML is a real search-results page, not a homepage redirect.
 export function isAbbSearchPage(html) {
   return /archiveTitle/i.test(html || "");
@@ -146,7 +195,7 @@ export function buildMagnet(infohash, trackers, name) {
 function cachedDetail(url) {
   const hit = detailCache.get(url);
   if (hit !== undefined) return Promise.resolve(hit);
-  return limitAbb(fetchHtml)(url).then((text) => {
+  return fetchAbb(url).then((text) => {
     detailCache.set(url, text);
     return text;
   });
@@ -154,7 +203,10 @@ function cachedDetail(url) {
 
 // List pages go through the domain chain; detail pages stay on the domain
 // that served the list (its hrefs are the ones that resolve).
-async function fetchListAcrossDomains(settings, path) {
+// opts.parser: row extractor (HTML list by default, RSS for the feed path).
+// opts.bust: drop cached copies first (used to retry a homepage redirect with
+// a genuinely fresh fetch instead of re-reading the same cached homepage).
+async function fetchListAcrossDomains(settings, path, { parser = parseAbbList, bust = false } = {}) {
   const chain = [];
   const push = (d) => d && !chain.includes(d) && chain.push(d);
   push(abbDomain(settings));
@@ -162,16 +214,17 @@ async function fetchListAcrossDomains(settings, path) {
   const errs = [];
   for (const domain of chain) {
     const cacheKey = `https://${domain}${path}`;
+    if (bust) listCache.delete(cacheKey);
     const hit = listCache.get(cacheKey);
     if (hit !== undefined) {
-      const rows = parseAbbList(hit, domain);
+      const rows = parser(hit, domain);
       if (rows.length) return { text: hit, domain, rows };
       continue; // cached junk (e.g. a redirected homepage) — fetch fresh below
     }
     try {
-      const text = await fetchHtml(cacheKey, { timeoutMs: 15000 });
+      const text = await fetchAbb(cacheKey, { timeoutMs: 15000 });
       listCache.set(cacheKey, text);
-      const rows = parseAbbList(text, domain);
+      const rows = parser(text, domain);
       if (rows.length) return { text, domain, rows };
       errs.push(`${domain}: no listings parsed`);
     } catch (err) {
@@ -215,8 +268,12 @@ async function torrentsFromRows(rows) {
 export async function searchAudiobookBay(settings, query, page = 1) {
   const net = abbNetworkState();
   if (net.down) return { items: [], skipped: `ABB skipped: ${net.reason}` };
+  // ABB 301-redirects any query containing a capital letter to its homepage
+  // (site behaviour, verified live) — the search is case-insensitive, so
+  // lowercasing is free and removes most "homepage noise results".
+  const q = String(query || "").trim().toLowerCase();
   const pagePath = page > 1 ? `/page/${page}` : "";
-  const path = `${pagePath}/?s=${encodeURIComponent(query)}`;
+  const path = `${pagePath}/?s=${encodeURIComponent(q)}`;
   let first;
   try {
     first = await fetchListAcrossDomains(settings, path);
@@ -231,10 +288,12 @@ export async function searchAudiobookBay(settings, query, page = 1) {
   if (!isAbbSearchPage(first.text)) {
     let retry = null;
     try {
-      retry = await fetchListAcrossDomains(settings, path);
+      retry = await fetchListAcrossDomains(settings, path, { bust: true });
     } catch (_) { /* report the readable error below */ }
     if (!retry || !isAbbSearchPage(retry.text)) {
-      throw new Error("AudiobookBay keeps redirecting searches to its homepage (site hiccup, or your network is blocking it). Archive.org results are shown instead.");
+      throw new Error(
+        "AudiobookBay keeps redirecting searches to its homepage — your IP is likely in the site's temporary scraper cooldown (4-7 days on bursts). Try again later or paste a book link below."
+      );
     }
     const done = await torrentsFromRows(retry.rows);
     return { items: done.items, failed: done.failed, domain: retry.domain };
@@ -243,16 +302,27 @@ export async function searchAudiobookBay(settings, query, page = 1) {
   return { items: done.items, failed: done.failed, domain: first.domain };
 }
 
-// Discover feed: newest posts on the homepage / paged latest lists.
+// Discover feed: newest uploads. The WordPress RSS feed (/feed) carries the
+// same LATEST ADDITIONS as the homepage at a fraction of the bytes, so it is
+// tried first; the homepage stays the fallback whenever the feed cannot
+// answer or stops parsing (site plugin changes etc.).
 export async function latestAudiobookBay(settings, page = 1) {
   if (abbNetworkState().down) return { items: [], skipped: true };
-  const path = page > 1 ? `/page/${page}` : "/";
-  let first;
+  const feedPath = page > 1 ? `/feed?paged=${page}` : "/feed";
+  let first = null;
   try {
-    first = await fetchListAcrossDomains(settings, path);
-  } catch (err) {
-    markDown(err.message);
-    throw Object.assign(new Error(`AudiobookBay unreachable: ${err.message}`), { abbChainFailed: true });
+    first = await fetchListAcrossDomains(settings, feedPath, { parser: parseAbbFeed });
+  } catch (_) {
+    first = null; // the homepage attempt below still produces the real error
+  }
+  if (!first) {
+    const homePath = page > 1 ? `/page/${page}` : "/";
+    try {
+      first = await fetchListAcrossDomains(settings, homePath);
+    } catch (err) {
+      markDown(err.message);
+      throw Object.assign(new Error(`AudiobookBay unreachable: ${err.message}`), { abbChainFailed: true });
+    }
   }
   const done = await torrentsFromRows(first.rows);
   return { items: done.items, failed: done.failed, domain: first.domain };
