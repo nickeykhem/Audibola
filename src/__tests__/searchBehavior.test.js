@@ -4,7 +4,7 @@ import { render as rtlRender, screen, fireEvent, waitFor, act } from "@testing-l
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-jest.mock("../api", () => ({ search: jest.fn(async () => []) }));
+jest.mock("../api", () => ({ search: jest.fn(async () => []), importLink: jest.fn() }));
 jest.mock("../player", () => ({
   usePlaybackSnapshot: () => ({ book: null, intent: "stopped" }),
   resumeOrLoad: jest.fn(async () => {}),
@@ -146,4 +146,45 @@ test("Instant only shows zero uncached results and offers to clear filters", asy
   await fireEvent.press(screen.getByText("Clear filters"));
   expect(await screen.findByText("Uncached Result")).toBeTruthy();
   expect(getSettings().instantOnly).toBe(false);
+});
+
+test("a pasted link goes to TorBox and opens the book; the add button waits for text", async () => {
+  api.importLink.mockResolvedValueOnce({ results: [{ id: "tb1", title: "Pasted Book" }] });
+  await renderWithEmptyCache();
+  await fireEvent.press(screen.getByLabelText("Add via TorBox"));
+  expect(api.importLink).not.toHaveBeenCalled();
+
+  await fireEvent.changeText(screen.getByLabelText("Link input"), "  0123456789abcdef0123456789abcdef01234567 ");
+  await fireEvent.press(screen.getByLabelText("Add via TorBox"));
+  await waitFor(() => expect(nav.navigate).toHaveBeenCalledWith("book", { item: { id: "tb1", title: "Pasted Book" } }));
+  expect(api.importLink).toHaveBeenCalledWith("0123456789abcdef0123456789abcdef01234567");
+  expect(screen.getByLabelText("Link input").props.value).toBe("");
+});
+
+test("both the search box and the link box stay on screen after a search", async () => {
+  api.search.mockResolvedValueOnce([{ id: "r1", title: "Result One" }]);
+  await renderWithEmptyCache();
+  await startSearch("one");
+  expect(await screen.findByText("Result One")).toBeTruthy();
+  expect(screen.getByPlaceholderText("Search audiobooks…")).toBeTruthy();
+  expect(screen.getByLabelText("Link input")).toBeTruthy();
+  expect(screen.getByLabelText("Add via TorBox")).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText("Clear search"));
+  expect(await screen.findByText("Browse")).toBeTruthy();
+});
+
+test("TorBox status sentences become a short chip with a percentage", () => {
+  const { torboxState } = require("../../screens/SearchScreen");
+  expect(torboxState(null)).toMatchObject({ label: "Queued", pct: null, detail: false });
+  expect(torboxState("Downloading on TorBox (42%). Try again shortly.")).toMatchObject({ label: "Downloading", tone: "accent", pct: 42, detail: false });
+  expect(torboxState("Stalled on TorBox (0%): nobody is sharing this upload right now.")).toMatchObject({ label: "Stalled", tone: "warn", pct: 0, detail: true });
+  expect(torboxState("Queued on TorBox (3%). It starts when one of your download slots frees up.")).toMatchObject({ label: "Queued", pct: 3 });
+  expect(torboxState("Queued on TorBox. Try again shortly.")).toMatchObject({ label: "Queued", pct: null });
+  expect(torboxState("Paused on TorBox (10%). Resume it on torbox.app.")).toMatchObject({ label: "Paused", pct: 10, detail: true });
+  expect(torboxState("TorBox couldn't download this upload (error). Try another search result.")).toMatchObject({ label: "Failed", tone: "danger" });
+  expect(torboxState("TorBox is fetching this torrent's details. Try again shortly.")).toMatchObject({ label: "Fetching details" });
+  expect(torboxState("Ready on TorBox — open the app to start the download.")).toMatchObject({ label: "Ready", tone: "good" });
+  expect(torboxState("Ready, but your phone is short on space — open the book to download anyway.")).toMatchObject({ label: "Low space", tone: "warn", detail: true });
+  expect(torboxState("Waiting on TorBox")).toMatchObject({ label: "Waiting" });
+  expect(torboxState("Network request failed")).toMatchObject({ label: "Needs a look", detail: true });
 });

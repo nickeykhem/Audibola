@@ -198,6 +198,33 @@ export function DotsIcon({ size = 18, color = theme.dim }) {
   );
 }
 
+// "+" — two crossed bars.
+export function PlusIcon({ size = 16, color = theme.text }) {
+  const stroke = Math.max(2, Math.round(size * 0.14));
+  const bar = { position: "absolute", borderRadius: stroke / 2, backgroundColor: color };
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      <View style={[bar, { width: size, height: stroke }]} />
+      <View style={[bar, { width: stroke, height: size }]} />
+    </View>
+  );
+}
+
+// Two interlocking chain links, tilted — "paste a link".
+export function LinkIcon({ size = 18, color = theme.sub }) {
+  // Open loops with a visible hole: at small sizes thin, flat links read as one capsule.
+  const stroke = Math.max(2, Math.round(size * 0.11));
+  const w = size * 0.6;
+  const h = size * 0.48;
+  const link = { position: "absolute", top: (size - h) / 2, width: w, height: h, borderRadius: h / 2, borderWidth: stroke, borderColor: color };
+  return (
+    <View style={{ width: size, height: size, transform: [{ rotate: "-45deg" }] }}>
+      <View style={[link, { left: 0 }]} />
+      <View style={[link, { right: 0 }]} />
+    </View>
+  );
+}
+
 // Musical note for empty states / placeholders (kept as text — it's decorative).
 export function NoteGlyph({ size = 40, color = "#ffffff70" }) {
   return <Text style={{ fontSize: size, color }}>♪</Text>;

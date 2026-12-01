@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   View, Text, TextInput, TouchableOpacity, FlatList, ScrollView,
-  StyleSheet, ActivityIndicator, Keyboard,
+  StyleSheet, ActivityIndicator, Keyboard, useWindowDimensions,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { theme } from "../src/theme";
@@ -11,11 +11,10 @@ import { audiobookEstimate } from "../src/playback/progressModel";
 import { getLibrary, wantToListen } from "../src/library";
 import { continueSeries, seriesNews, becauseYouListened, comingLabel } from "../src/series";
 import { showToast } from "../src/toast";
-import { resumeOrLoad } from "../src/player";
-import { useWaiting, stopWaiting } from "../src/waiting";
+import { useWaiting, stopWaiting, checkWaiting } from "../src/waiting";
 import { useDownloads } from "../src/downloadStore";
-import { CoverArt, CoverBackdrop, PlayPauseIcon, SkeletonRows } from "../src/ui";
-import { SearchIcon, CloseIcon, NoteGlyph, ChevronIcon } from "../src/icons";
+import { CoverArt, SkeletonRows } from "../src/ui";
+import { SearchIcon, CloseIcon, NoteGlyph, ChevronIcon, DownloadIcon, LinkIcon, PlusIcon } from "../src/icons";
 import { useScreenPad } from "../src/layout";
 import { useSettings, setSetting } from "../src/settings";
 import { useListeningStats } from "../src/stats";
@@ -36,6 +35,8 @@ let feedCache = { items: [], page: 0, ts: 0, err: null };
 const FEED_TTL = 10 * 60 * 1000;
 
 const RECENT_MAX = 8;
+const PAD = 16; // screen side padding — shelves bleed past it
+const GRID_GAP = 12;
 
 export default function SearchScreen({ nav, params = {} }) {
   const requestGeneration = useRef(0);
@@ -56,11 +57,14 @@ export default function SearchScreen({ nav, params = {} }) {
   const [feedErr, setFeedErr] = useState(feedCache.err);
   const [feedPage, setFeedPage] = useState(feedCache.page);
   // "Paste a link" import: browse the site in a browser, bring the book back.
-  const [linkOpen, setLinkOpen] = useState(true);
   const [linkText, setLinkText] = useState("");
   const [linkBusy, setLinkBusy] = useState(false);
+  const [focus, setFocus] = useState(null); // "search" | "link" | null — highlights the input card
+  const [checking, setChecking] = useState(false); // "Check now" on the TorBox queue
+  const [gridW, setGridW] = useState(0); // measured, so the grid fits split-screen and tablets too
   const downloads = useDownloads();
   const topPad = useScreenPad();
+  const { width } = useWindowDimensions();
   const settings = useSettings();
   const stats = useListeningStats();
   // Cached torrents play at once; the rest wait for TorBox to fetch them.
@@ -196,15 +200,6 @@ export default function SearchScreen({ nav, params = {} }) {
     }
   }
 
-  async function resume(book) {
-    try {
-      await resumeOrLoad(book);
-      nav.navigate("player");
-    } catch (_) {
-      nav.navigate("book", { item: book });
-    }
-  }
-
   function clearSearch() {
     requestGeneration.current += 1;
     setBusy(false);
@@ -232,6 +227,19 @@ export default function SearchScreen({ nav, params = {} }) {
     }
   }
 
+  // Ask TorBox about every queued book now instead of at the next timer tick.
+  async function checkNow() {
+    if (checking) return;
+    setChecking(true);
+    try {
+      await checkWaiting();
+    } catch (_) {
+      /* each row keeps its own last status */
+    } finally {
+      setChecking(false);
+    }
+  }
+
   // Opened from a book page's author link: search for that author.
   useEffect(() => {
     // Navigation hands us the query; starting that search is the point of this effect.
@@ -248,6 +256,16 @@ export default function SearchScreen({ nav, params = {} }) {
     stats.streak >= 2 ? `${stats.streak}-day streak` : null,
   ].filter(Boolean).join(" · ") || null;
   const saved = wantToListen(Object.values(owned));
+  const linkReady = !!linkText.trim() && !linkBusy;
+  const dlPct = downloads.length ? Math.round(downloads.reduce((n, d) => n + (d.pct || 0), 0) / downloads.length) : 0;
+  const cell = Math.floor(((gridW || width - PAD * 2) - GRID_GAP * 2) / 3); // three covers a row, like the Library grid
+
+  // A horizontally scrolling shelf of covers that bleeds to the screen edges.
+  const shelf = (children) => (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.bleed} contentContainerStyle={styles.shelf}>
+      {children}
+    </ScrollView>
+  );
 
   return (
     <View style={[styles.wrap, { paddingTop: topPad }]}>
@@ -258,10 +276,10 @@ export default function SearchScreen({ nav, params = {} }) {
         </TouchableOpacity>
       ) : null}
       {nav.depth > 1 ? (
-        <Text style={styles.brand}>Audibola</Text>
+        <Text style={[styles.brand, styles.header]}>Audibola</Text>
       ) : (
-        <View style={styles.greetingBox}>
-          <Text style={[styles.brand, { marginBottom: 0 }]}>{greeting(new Date().getHours())}</Text>
+        <View style={styles.header}>
+          <Text style={styles.brand}>{greeting(new Date().getHours())}</Text>
           {todayLine ? (
             <TouchableOpacity onPress={() => nav.navigate("stats")} accessibilityRole="button" accessibilityHint="Opens your listening stats">
               <Text style={styles.today}>{todayLine} <Text style={styles.todayMore}>›</Text></Text>
@@ -270,305 +288,380 @@ export default function SearchScreen({ nav, params = {} }) {
         </View>
       )}
 
-      <View style={styles.linkBox}>
-        <Text style={styles.section}>Add a book via TorBox</Text>
-        <TextInput
-          style={styles.linkInput}
-          placeholder="Paste a book page link, magnet, or 40-char hash…"
-          placeholderTextColor={theme.dim}
-          value={linkText}
-          onChangeText={setLinkText}
-          autoCapitalize="none"
-          autoCorrect={false}
-          multiline
-          onSubmitEditing={addLink}
-          accessibilityLabel="Link input"
-        />
-        <View style={styles.linkBtns}>
-          <TouchableOpacity style={styles.searchBtn} onPress={addLink} disabled={linkBusy || !linkText.trim()} accessibilityRole="button" accessibilityLabel="Add via TorBox">
-            {linkBusy ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.searchBtnTxt}>Add to TorBox</Text>}
-          </TouchableOpacity>
-        </View>
-        <Text style={styles.dim}>Works even while AudiobookBay blocks searching — browse in Chrome, paste the book’s link here, TorBox fetches it.</Text>
-      </View>
-
-      <View style={styles.searchRow}>
-        <View style={styles.inputWrap}>
-          <SearchIcon size={18} color={theme.dim} />
+      {/* One input card, two slim rows: search AudiobookBay, or add a book by link via TorBox.
+          Both stay mounted in every state (results restore from the module cache). */}
+      <View style={[styles.omni, focus && styles.omniFocus]}>
+        <View style={styles.omniRow}>
+          <View style={styles.omniIcon}><SearchIcon size={17} color={focus === "search" ? theme.accent : theme.dim} /></View>
           <TextInput
-            style={styles.input}
+            style={styles.omniInput}
             placeholder="Search audiobooks…"
             placeholderTextColor={theme.dim}
             value={q}
             onChangeText={setQ}
             onSubmitEditing={() => run()}
+            onFocus={() => setFocus("search")}
+            onBlur={() => setFocus(null)}
             returnKeyType="search"
             autoCorrect={false}
           />
+          {searched ? (
+            <TouchableOpacity style={styles.clearBtn} onPress={clearSearch} hitSlop={HIT} accessibilityRole="button" accessibilityLabel="Clear search">
+              <CloseIcon size={11} color={theme.text} />
+            </TouchableOpacity>
+          ) : q.trim() ? (
+            <TouchableOpacity style={styles.goBtn} onPress={() => run()} accessibilityRole="button" accessibilityLabel="Search">
+              <Text style={styles.goTxt}>Go</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
-        {searched ? (
-          <TouchableOpacity style={styles.searchBtn} onPress={clearSearch} accessibilityLabel="Clear search">
-            <CloseIcon size={14} color="#fff" />
+        <View style={styles.omniDivider} />
+        <View style={styles.omniRow}>
+          <View style={styles.omniIcon}><LinkIcon size={18} color={focus === "link" ? theme.accent : theme.dim} /></View>
+          <TextInput
+            style={styles.omniInput}
+            placeholder="Paste a book link, magnet or hash"
+            placeholderTextColor={theme.dim}
+            value={linkText}
+            onChangeText={setLinkText}
+            onSubmitEditing={addLink}
+            onFocus={() => setFocus("link")}
+            onBlur={() => setFocus(null)}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="go"
+            accessibilityLabel="Link input"
+            accessibilityHint="Adds the book to TorBox"
+          />
+          <TouchableOpacity
+            style={[styles.addBtn, !linkReady && !linkBusy && styles.addBtnOff]}
+            onPress={addLink}
+            disabled={linkBusy || !linkText.trim()}
+            hitSlop={HIT}
+            accessibilityRole="button"
+            accessibilityLabel="Add via TorBox"
+            accessibilityState={{ disabled: linkBusy || !linkText.trim(), busy: linkBusy }}
+          >
+            {linkBusy ? <ActivityIndicator color="#fff" size="small" /> : <PlusIcon size={14} color={linkReady ? "#fff" : theme.dim} />}
           </TouchableOpacity>
-        ) : (
-          <TouchableOpacity style={styles.searchBtn} onPress={() => run()} accessibilityLabel="Search">
-            <Text style={styles.searchBtnTxt}>Go</Text>
-          </TouchableOpacity>
-        )}
+        </View>
       </View>
+      {focus === "link" || linkText ? (
+        <Text style={styles.linkHint}>
+          An AudiobookBay book page, a magnet link or a 40-character hash. TorBox fetches it — works even while searching is blocked.
+        </Text>
+      ) : null}
 
       {downloads.length > 0 && (
-        <TouchableOpacity style={styles.dlPill} onPress={() => nav.reset("library")}>
-          <ActivityIndicator color={theme.accent} size="small" />
-          <Text style={styles.dlPillTxt}>
-            Downloading {downloads.length} book{downloads.length > 1 ? "s" : ""} — tap to view
-          </Text>
+        <TouchableOpacity
+          style={styles.dlBanner}
+          onPress={() => nav.reset("library")}
+          accessibilityRole="button"
+          accessibilityLabel={`Downloading ${downloads.length} book${downloads.length > 1 ? "s" : ""}, ${dlPct}%. Opens your library`}
+        >
+          <View style={styles.iconBadge}><DownloadIcon size={15} color={theme.accent} /></View>
+          <View style={{ flex: 1 }}>
+            <View style={styles.dlTop}>
+              <Text style={styles.dlTxt} numberOfLines={1}>
+                Downloading {downloads.length} book{downloads.length > 1 ? "s" : ""} to this phone
+              </Text>
+              <Text style={styles.dlPct}>{dlPct}%</Text>
+            </View>
+            <View style={styles.track}><View style={[styles.fill, { width: `${dlPct}%` }]} /></View>
+          </View>
+          <ChevronIcon dir="right" size={14} color={theme.dim} />
         </TouchableOpacity>
       )}
 
       {busy ? (
         <SkeletonRows />
       ) : error ? (
-        <View style={styles.emptyBox}>
-          <Text style={styles.err}>{error}</Text>
-          <TouchableOpacity style={styles.retry} onPress={() => run()}>
-            <Text style={styles.retryTxt}>Try again</Text>
+        <View style={[styles.group, styles.notice, { marginTop: 6 }]}>
+          <View style={styles.noticeHead}>
+            <View style={styles.warnDot} />
+            <Text style={styles.noticeTitle}>Search didn’t go through</Text>
+          </View>
+          <Text style={styles.noticeTxt}>AudiobookBay sometimes blocks app searches for a while. Find the book in Chrome and paste its link above instead.</Text>
+          <Text style={styles.noticeErr} numberOfLines={2}>{error}</Text>
+          <TouchableOpacity style={styles.accentBtn} onPress={() => run()} accessibilityRole="button">
+            <Text style={styles.accentTxt}>Try again</Text>
           </TouchableOpacity>
         </View>
       ) : showHome ? (
-        <ScrollView contentContainerStyle={{ paddingBottom: 90 }} keyboardShouldPersistTaps="handled">
-          {seriesNext.length > 0 && (
-            <View style={{ marginTop: 8 }}>
-              <Text style={styles.section}>Continue the series</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingVertical: 4 }}>
-                {seriesNext.map(({ series, book, owned: copy }) => (
-                  <TouchableOpacity
-                    key={series}
-                    style={styles.savedCard}
-                    onPress={() => (copy ? nav.navigate("book", { item: copy }) : run(book.search || book.title))}
-                    accessibilityLabel={`Next in ${series}: book ${book.position}, ${book.title}${copy ? ", in your library" : ""}`}
-                  >
-                    <CoverArt uri={book.poster} size={96} radius={8} />
-                    <Text style={styles.contTitle} numberOfLines={2}>{book.title}</Text>
-                    <Text style={styles.contMeta} numberOfLines={1}>{copy ? "In your library" : `${series} #${book.position}`}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
+        <ScrollView style={styles.bleed} contentContainerStyle={styles.homeContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+          {/* The TorBox queue leads: this is the Download tab. */}
+          <SectionHead
+            first
+            title="On TorBox"
+            count={waiting.length}
+            action={waiting.length > 0 ? (checking ? "Checking…" : "Check now") : null}
+            actionLabel="Check TorBox now"
+            onAction={checkNow}
+          />
+          {waiting.length > 0 ? (
+            <View style={styles.group}>
+              {waiting.map((w, i) => {
+                const st = torboxState(w.status);
+                const tone = TONES[st.tone];
+                const when = ago(w.checkedAt);
+                const moving = st.pct != null && (st.tone === "accent" || st.tone === "dim"); // a bar only while it's progressing
+                return (
+                  <View key={w.id}>
+                    {i > 0 ? <View style={styles.groupSep} /> : null}
+                    <View style={styles.qRow}>
+                      <TouchableOpacity
+                        style={styles.qMain}
+                        onPress={() => nav.navigate("book", { item: { id: w.id, title: w.title, author: w.author, poster: w.poster } })}
+                        onLongPress={() => stopWaiting(w.id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open ${w.title}, ${w.status || "queued on TorBox"}`}
+                        accessibilityHint="Long-press to stop waiting for it"
+                      >
+                        <CoverArt uri={w.poster} size={46} radius={8} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.qTitle} numberOfLines={1}>{w.title}</Text>
+                          <View style={styles.qMeta}>
+                            <Text style={[styles.statusChip, { color: tone, backgroundColor: `${tone}24` }]}>{st.label}</Text>
+                            <Text style={styles.qWhen} numberOfLines={1}>
+                              {[moving ? `${st.pct}%` : null, when ? `checked ${when}` : null].filter(Boolean).join(" · ")}
+                            </Text>
+                          </View>
+                          {moving ? (
+                            <View style={styles.track}><View style={[styles.fill, { width: `${st.pct}%`, backgroundColor: tone }]} /></View>
+                          ) : null}
+                          {st.detail ? <Text style={styles.qDetail} numberOfLines={3}>{w.status}</Text> : null}
+                        </View>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.qStop}
+                        onPress={() => stopWaiting(w.id)}
+                        hitSlop={HIT}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Stop waiting for ${w.title}`}
+                      >
+                        <CloseIcon size={11} color={theme.dim} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })}
             </View>
-          )}
-
-          {news.length > 0 && (
-            <View style={{ marginTop: 8 }}>
-              <Text style={styles.section}>New in your series</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingVertical: 4 }}>
-                {news.map(({ series, book }) => (
-                  <TouchableOpacity
-                    key={`${series}:${book.position}`}
-                    style={styles.savedCard}
-                    activeOpacity={book.upcoming ? 1 : 0.7}
-                    onPress={() => (book.upcoming
-                      ? showToast(`“${book.title}” isn't out yet — ${comingLabel(book.released).replace("Coming", "it's due")}.`)
-                      : run(book.search || book.title))}
-                    accessibilityLabel={`${series} book ${book.position}: ${book.title}, ${book.upcoming ? comingLabel(book.released) : "just released"}`}
-                  >
-                    <View style={book.upcoming && { opacity: 0.6 }}><CoverArt uri={book.poster} size={96} radius={8} /></View>
-                    <Text style={styles.contTitle} numberOfLines={2}>{book.title}</Text>
-                    <Text style={[styles.contMeta, !book.upcoming && { color: theme.good }]} numberOfLines={1}>
-                      {book.upcoming ? comingLabel(book.released) : `New · ${series} #${book.position}`}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </View>
-          )}
-
-          {because && (
-            <View style={{ marginTop: 8 }}>
-              <Text style={styles.section} numberOfLines={1}>Because you listened to {because.because}</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingVertical: 4 }}>
-                {because.books.map((book) => (
-                  <TouchableOpacity
-                    key={book.asin || book.title}
-                    style={styles.savedCard}
-                    onPress={() => run(book.search || book.title)}
-                    accessibilityLabel={`${book.title}${book.author ? ` by ${book.author}` : ""}. Search for it`}
-                  >
-                    <CoverArt uri={book.poster} size={96} radius={8} />
-                    <Text style={styles.contTitle} numberOfLines={2}>{book.title}</Text>
-                    <Text style={styles.contMeta} numberOfLines={1}>
-                      {book.kind === "author" ? `More by ${(book.author || "").split(",")[0]}` : book.author || (book.series ? book.series.name : "")}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
+          ) : (
+            <View style={[styles.group, styles.emptyQueue]}>
+              <View style={styles.iconBadge}><DownloadIcon size={15} color={theme.accent} /></View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.emptyTitle}>Nothing on TorBox yet</Text>
+                <Text style={styles.emptyTxt}>Paste a book’s link above, or open a search result. It downloads to this phone once TorBox has it.</Text>
+              </View>
             </View>
           )}
 
           {saved.length > 0 && (
-            <View style={{ marginTop: 8 }}>
-              <Text style={styles.section}>Want to listen</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingVertical: 4 }}>
-                {saved.map((b) => (
-                  <TouchableOpacity key={b.id} style={styles.savedCard} onPress={() => nav.navigate("book", { item: b })} accessibilityLabel={`${b.title}, saved for later`}>
-                    <CoverArt uri={b.poster} size={96} radius={8} />
-                    <Text style={styles.contTitle} numberOfLines={2}>{b.title}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
+            <View>
+              <SectionHead title="Want to listen" count={saved.length} />
+              {shelf(saved.map((b) => (
+                <TouchableOpacity key={b.id} style={styles.shelfCard} onPress={() => nav.navigate("book", { item: b })} accessibilityLabel={`${b.title}, saved for later`}>
+                  <CoverArt uri={b.poster} size={SHELF} radius={10} />
+                  <Text style={styles.cardTitle} numberOfLines={2}>{b.title}</Text>
+                  {b.author ? <Text style={styles.cardMeta} numberOfLines={1}>{b.author}</Text> : null}
+                </TouchableOpacity>
+              )))}
             </View>
           )}
 
-          {waiting.length > 0 && (
-            <View style={{ marginTop: 8 }}>
-              <Text style={styles.section}>On TorBox</Text>
-              {waiting.map((w) => (
+          {seriesNext.length > 0 && (
+            <View>
+              <SectionHead title="Continue the series" />
+              {shelf(seriesNext.map(({ series, book, owned: copy }) => (
                 <TouchableOpacity
-                  key={w.id}
-                  style={styles.waitRow}
-                  onPress={() => nav.navigate("book", { item: { id: w.id, title: w.title, author: w.author, poster: w.poster } })}
-                  onLongPress={() => stopWaiting(w.id)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open ${w.title}, ${w.status || "queued on TorBox"}`}
+                  key={series}
+                  style={styles.shelfCard}
+                  onPress={() => (copy ? nav.navigate("book", { item: copy }) : run(book.search || book.title))}
+                  accessibilityLabel={`Next in ${series}: book ${book.position}, ${book.title}${copy ? ", in your library" : ""}`}
                 >
-                  <CoverArt uri={w.poster} size={48} radius={8} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.contTitle} numberOfLines={1}>{w.title}</Text>
-                    <Text style={styles.dim} numberOfLines={1}>{w.status || "Queued on TorBox — tap to check"}</Text>
-                  </View>
-                  <Text style={styles.todayMore}>›</Text>
+                  <CoverArt uri={book.poster} size={SHELF} radius={10} />
+                  <Text style={styles.cardTitle} numberOfLines={2}>{book.title}</Text>
+                  <Text style={styles.cardMeta} numberOfLines={1}>{copy ? "In your library" : `${series} #${book.position}`}</Text>
                 </TouchableOpacity>
-              ))}
+              )))}
+            </View>
+          )}
+
+          {news.length > 0 && (
+            <View>
+              <SectionHead title="New in your series" />
+              {shelf(news.map(({ series, book }) => (
+                <TouchableOpacity
+                  key={`${series}:${book.position}`}
+                  style={styles.shelfCard}
+                  activeOpacity={book.upcoming ? 1 : 0.7}
+                  onPress={() => (book.upcoming
+                    ? showToast(`“${book.title}” isn't out yet — ${comingLabel(book.released).replace("Coming", "it's due")}.`)
+                    : run(book.search || book.title))}
+                  accessibilityLabel={`${series} book ${book.position}: ${book.title}, ${book.upcoming ? comingLabel(book.released) : "just released"}`}
+                >
+                  <View style={book.upcoming && { opacity: 0.6 }}><CoverArt uri={book.poster} size={SHELF} radius={10} /></View>
+                  <Text style={styles.cardTitle} numberOfLines={2}>{book.title}</Text>
+                  <Text style={[styles.cardMeta, !book.upcoming && { color: theme.good }]} numberOfLines={1}>
+                    {book.upcoming ? comingLabel(book.released) : `New · ${series} #${book.position}`}
+                  </Text>
+                </TouchableOpacity>
+              )))}
+            </View>
+          )}
+
+          {because && (
+            <View>
+              <SectionHead title={`Because you listened to ${because.because}`} />
+              {shelf(because.books.map((book) => (
+                <TouchableOpacity
+                  key={book.asin || book.title}
+                  style={styles.shelfCard}
+                  onPress={() => run(book.search || book.title)}
+                  accessibilityLabel={`${book.title}${book.author ? ` by ${book.author}` : ""}. Search for it`}
+                >
+                  <CoverArt uri={book.poster} size={SHELF} radius={10} />
+                  <Text style={styles.cardTitle} numberOfLines={2}>{book.title}</Text>
+                  <Text style={styles.cardMeta} numberOfLines={1}>
+                    {book.kind === "author" ? `More by ${(book.author || "").split(",")[0]}` : book.author || (book.series ? book.series.name : "")}
+                  </Text>
+                </TouchableOpacity>
+              )))}
             </View>
           )}
 
           {recents.length > 0 && (
             <View>
-              <View style={styles.sectionRow}>
-                <Text style={styles.section}>Recent</Text>
-                <TouchableOpacity onPress={clearRecents}>
-                  <Text style={styles.sectionAction}>Clear</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={styles.chips}>
+              <SectionHead title="Recent" action="Clear" actionLabel="Clear recent searches" onAction={clearRecents} />
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.bleed} contentContainerStyle={styles.chipRow} keyboardShouldPersistTaps="handled">
                 {recents.map((r) => (
-                  <TouchableOpacity key={r} style={styles.chip} onPress={() => run(r)}>
-                    <Text style={styles.chipTxt}>{r}</Text>
+                  <TouchableOpacity key={r} style={styles.chip} onPress={() => run(r)} accessibilityRole="button" accessibilityLabel={`Search again for ${r}`}>
+                    <Text style={styles.chipTxt} numberOfLines={1}>{r}</Text>
                   </TouchableOpacity>
                 ))}
-              </View>
+              </ScrollView>
             </View>
           )}
 
-          <Text style={styles.section}>Browse</Text>
-          <View style={styles.chips}>
+          <SectionHead title="Browse" />
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.bleed} contentContainerStyle={styles.chipRow} keyboardShouldPersistTaps="handled">
             {CATEGORIES.map((c) => (
-              <TouchableOpacity key={c} style={styles.chip} onPress={() => run(c)}>
+              <TouchableOpacity key={c} style={styles.chip} onPress={() => run(c)} accessibilityRole="button">
                 <Text style={styles.chipTxt}>{c}</Text>
               </TouchableOpacity>
             ))}
-          </View>
+          </ScrollView>
 
-          <View style={{ marginTop: 8 }}>
-            <View style={styles.sectionRow}>
-              <Text style={styles.section}>Latest additions</Text>
-              {feed.length > 0 && !feedBusy ? (
-                <TouchableOpacity onPress={() => loadFeed(1)} accessibilityRole="button" accessibilityLabel="Refresh the feed">
-                  <Text style={styles.sectionAction}>Refresh</Text>
-                </TouchableOpacity>
-              ) : null}
-            </View>
-            {feedBusy && feed.length === 0 ? (
-              <SkeletonRows />
-            ) : feedErr && feed.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <Text style={styles.err}>{feedErr}</Text>
-                <TouchableOpacity style={styles.retry} onPress={() => loadFeed(1)}>
-                  <Text style={styles.retryTxt}>Try again</Text>
-                </TouchableOpacity>
+          <SectionHead
+            title="Latest additions"
+            action={feed.length > 0 && !feedBusy ? "Refresh" : null}
+            actionLabel="Refresh the feed"
+            onAction={() => loadFeed(1)}
+          />
+          {feedBusy && feed.length === 0 ? (
+            <SkeletonRows count={3} />
+          ) : feedErr && feed.length === 0 ? (
+            <View style={[styles.group, styles.notice]}>
+              <View style={styles.noticeHead}>
+                <View style={styles.warnDot} />
+                <Text style={styles.noticeTitle}>Couldn’t reach AudiobookBay</Text>
               </View>
-            ) : (
-              <View style={styles.feedGrid}>
-                {feed.map((b) => (
-                  <TouchableOpacity
-                    key={b.id}
-                    style={styles.feedCell}
-                    onPress={() => nav.navigate("book", { item: b })}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${b.title}${b.author ? ` by ${b.author}` : ""}. Opens the book`}
-                  >
-                    <CoverArt uri={b.poster} size={150} radius={10} />
-                    <Text style={styles.feedTitle} numberOfLines={2}>{b.title}</Text>
-                    <Text style={styles.feedMeta} numberOfLines={1}>
-                      {[b.source, b.cached ? "⚡ instant" : null].filter(Boolean).join(" · ")}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            )}
-            {feed.length > 0 ? (
-              <TouchableOpacity style={styles.feedMore} onPress={() => loadFeed(feedPage + 1, true)} disabled={feedBusy}>
-                <Text style={styles.retryTxt}>{feedBusy ? "Loading…" : "Show more"}</Text>
+              <Text style={styles.noticeTxt}>The site may be blocking the app for a while. Pasting a book link above still works.</Text>
+              <Text style={styles.noticeErr} numberOfLines={2}>{feedErr}</Text>
+              <TouchableOpacity style={styles.accentBtn} onPress={() => loadFeed(1)} accessibilityRole="button">
+                <Text style={styles.accentTxt}>Try again</Text>
               </TouchableOpacity>
-            ) : null}
-          </View>
-
-          {feed.length === 0 && (
+            </View>
+          ) : feed.length > 0 ? (
+            <View style={styles.feedGrid} onLayout={(e) => setGridW(Math.round(e.nativeEvent.layout.width))}>
+              {feed.map((b) => (
+                <TouchableOpacity
+                  key={b.id}
+                  style={{ width: cell }}
+                  onPress={() => nav.navigate("book", { item: b })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${b.title}${b.author ? ` by ${b.author}` : ""}${b.cached ? ", instant" : ""}. Opens the book`}
+                >
+                  <View>
+                    <CoverArt uri={b.poster} size={cell} radius={10} />
+                    {b.cached ? <Text style={styles.instantBadge}>⚡</Text> : null}
+                  </View>
+                  <Text style={styles.cardTitle} numberOfLines={2}>{b.title}</Text>
+                  {feedMeta(b) ? <Text style={styles.cardMeta} numberOfLines={1}>{feedMeta(b)}</Text> : null}
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : (
             <View style={styles.emptyBox}>
-              <NoteGlyph size={38} color={theme.border} />
+              <NoteGlyph size={34} color={theme.border} />
               <Text style={styles.hello}>Search for a title or author above, or tap a category to explore.</Text>
             </View>
           )}
+          {feed.length > 0 ? (
+            <TouchableOpacity style={styles.secondaryBtnWide} onPress={() => loadFeed(feedPage + 1, true)} disabled={feedBusy} accessibilityRole="button">
+              {feedBusy ? <ActivityIndicator color={theme.accent} size="small" /> : <Text style={styles.secondaryTxt}>Show more</Text>}
+            </TouchableOpacity>
+          ) : null}
         </ScrollView>
       ) : (
         <FlatList
           data={groups}
           keyExtractor={(group) => group.key}
-          contentContainerStyle={{ paddingBottom: 90 }}
+          contentContainerStyle={{ paddingBottom: 96 }}
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
-            offerInstant || instantOnly || formats.length > 1 ? (
-              <View style={styles.filterRow}>
-                {offerInstant || instantOnly ? (
-                  <TouchableOpacity
-                    style={[styles.filterChip, instantOnly && styles.filterChipActive]}
-                    onPress={() => setSetting("instantOnly", !instantOnly)}
-                    accessibilityRole="switch"
-                    accessibilityState={{ checked: instantOnly }}
-                  >
-                    <Text style={[styles.filterChipTxt, instantOnly && styles.filterChipTxtActive]}>
-                      ⚡ Instant only{instantOnly ? ` · ${instantCount} of ${items.length}` : ` (${instantCount})`}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {formats.length > 1 ? formats.map((format) => (
-                  <TouchableOpacity
-                    key={format}
-                    style={[styles.filterChip, pickedFormat === format && styles.filterChipActive]}
-                    onPress={() => setFormatPick(pickedFormat === format ? null : format)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: pickedFormat === format }}
-                    accessibilityLabel={`Only ${format}`}
-                  >
-                    <Text style={[styles.filterChipTxt, pickedFormat === format && styles.filterChipTxtActive]}>{format}</Text>
-                  </TouchableOpacity>
-                )) : null}
-              </View>
-            ) : null
+            <View>
+              {items.length > 0 ? (
+                <Text style={styles.resultCount}>
+                  {groups.length} {groups.length === 1 ? "book" : "books"} for “{cache.q}”
+                </Text>
+              ) : null}
+              {offerInstant || instantOnly || formats.length > 1 ? (
+                <View style={styles.filterRow}>
+                  {offerInstant || instantOnly ? (
+                    <TouchableOpacity
+                      style={[styles.filterChip, instantOnly && styles.filterChipActive]}
+                      onPress={() => setSetting("instantOnly", !instantOnly)}
+                      accessibilityRole="switch"
+                      accessibilityState={{ checked: instantOnly }}
+                    >
+                      <Text style={[styles.filterChipTxt, instantOnly && styles.filterChipTxtActive]}>
+                        ⚡ Instant only{instantOnly ? ` · ${instantCount} of ${items.length}` : ` (${instantCount})`}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {formats.length > 1 ? formats.map((format) => (
+                    <TouchableOpacity
+                      key={format}
+                      style={[styles.filterChip, pickedFormat === format && styles.filterChipActive]}
+                      onPress={() => setFormatPick(pickedFormat === format ? null : format)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: pickedFormat === format }}
+                      accessibilityLabel={`Only ${format}`}
+                    >
+                      <Text style={[styles.filterChipTxt, pickedFormat === format && styles.filterChipTxtActive]}>{format}</Text>
+                    </TouchableOpacity>
+                  )) : null}
+                </View>
+              ) : null}
+            </View>
           }
           ListEmptyComponent={
             <View style={styles.emptyBox}>
-              <NoteGlyph size={38} color={theme.border} />
+              <NoteGlyph size={34} color={theme.border} />
               <Text style={styles.hello}>
                 {items.length > 0 ? "Nothing here matches these filters." : `No results for “${cache.q}”. Try another spelling or a shorter query.`}
               </Text>
               {items.length > 0 ? (
-                <TouchableOpacity style={styles.retry} onPress={() => {
+                <TouchableOpacity style={styles.secondaryBtn} onPress={() => {
                   if (instantOnly) setSetting("instantOnly", false);
                   setFormatPick(null);
                 }}>
-                  <Text style={styles.retryTxt}>Clear filters</Text>
+                  <Text style={styles.secondaryTxt}>Clear filters</Text>
                 </TouchableOpacity>
-              ) : null}
+              ) : (
+                <Text style={styles.noticeTxt}>Found it in Chrome? Paste its link above.</Text>
+              )}
             </View>
           }
           ListFooterComponent={
@@ -588,7 +681,7 @@ export default function SearchScreen({ nav, params = {} }) {
                 style={[styles.row, other && styles.otherRow]}
                 onPress={() => nav.navigate("book", { item })}
               >
-                <CoverArt uri={item.poster} size={other ? 40 : 56} radius={6} />
+                <CoverArt uri={item.poster} size={other ? 40 : 56} radius={other ? 6 : 8} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.title} numberOfLines={2}>{item.title}</Text>
                   {item.author && !other ? <Text style={styles.author} numberOfLines={1}>{item.author}</Text> : null}
@@ -629,8 +722,61 @@ export default function SearchScreen({ nav, params = {} }) {
   );
 }
 
-// The book you were last listening to, front and centre: one tap on the
-// button resumes it right here; tapping the card opens the player.
+const HIT = { top: 8, bottom: 8, left: 8, right: 8 };
+const SHELF = 104; // cover size on horizontal shelves
+
+// Caps section label with an optional count and a right-aligned text action.
+function SectionHead({ title, count, action, actionLabel, onAction, first }) {
+  return (
+    <View style={[styles.sectionRow, first && { marginTop: 14 }]}>
+      <Text style={styles.section} numberOfLines={1} accessibilityRole="header">{title}</Text>
+      {count > 0 ? <Text style={styles.count}>{count}</Text> : null}
+      <View style={{ flex: 1 }} />
+      {action ? (
+        <TouchableOpacity onPress={onAction} hitSlop={HIT} accessibilityRole="button" accessibilityLabel={actionLabel || action}>
+          <Text style={styles.sectionAction}>{action}</Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
+
+const TONES = { accent: theme.accent, good: theme.good, warn: theme.warn, danger: theme.danger, dim: theme.sub };
+
+// TorBox's status sentence (src/solo/torbox.js waitingStatus, src/waiting.js)
+// boiled down to a chip: a word, a tone, the percentage when there is one,
+// and whether the full sentence is worth showing (only when it says what to do).
+export function torboxState(status) {
+  const s = String(status || "");
+  const m = s.match(/\((\d{1,3})%\)/);
+  const pct = m ? Math.min(100, Number(m[1])) : null;
+  if (!s) return { label: "Queued", tone: "dim", pct: null, detail: false };
+  if (/short on space/i.test(s)) return { label: "Low space", tone: "warn", pct: null, detail: true };
+  if (/^ready/i.test(s)) return { label: "Ready", tone: "good", pct: 100, detail: false };
+  if (/stalled/i.test(s)) return { label: "Stalled", tone: "warn", pct, detail: true };
+  if (/^paused/i.test(s)) return { label: "Paused", tone: "warn", pct, detail: true };
+  if (/couldn't download|no audio files|not cached/i.test(s)) return { label: "Failed", tone: "danger", pct: null, detail: true };
+  if (/fetching this torrent's details/i.test(s)) return { label: "Fetching details", tone: "accent", pct: null, detail: false };
+  if (/^queued/i.test(s)) return { label: "Queued", tone: "dim", pct, detail: false };
+  if (/^downloading/i.test(s)) return { label: "Downloading", tone: "accent", pct, detail: false };
+  if (/^waiting/i.test(s)) return { label: "Waiting", tone: "dim", pct, detail: false };
+  return { label: "Needs a look", tone: "warn", pct, detail: true };
+}
+
+function ago(ms) {
+  if (!ms) return null;
+  const minutes = Math.floor((Date.now() - ms) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours} h ago` : `${Math.floor(hours / 24)} d ago`;
+}
+
+// Short line under a feed cover: author when the listing has one, else format · size.
+function feedMeta(b) {
+  return b.author || [b.format, b.sizeText].filter(Boolean).join(" · ") || null;
+}
+
 function bookKey(item) {
   const plain = (text) => String(text || "").toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
   return `${plain(item.title)}|${plain(item.author)}`;
@@ -680,62 +826,100 @@ function libraryBadge(entry) {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: theme.bg, paddingHorizontal: 16 },
-  brand: { color: theme.text, fontSize: 22, fontWeight: "800", marginBottom: 14 },
-  greetingBox: { marginBottom: 14 },
+  wrap: { flex: 1, backgroundColor: theme.bg, paddingHorizontal: PAD },
+  header: { marginBottom: 14 },
+  brand: { color: theme.text, fontSize: 24, fontWeight: "800" },
   today: { color: theme.dim, fontSize: 13, marginTop: 3 },
   todayMore: { color: theme.accent, fontWeight: "700" },
   backRow: { flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 10 },
   back: { color: theme.accent, fontSize: 16 },
-  searchRow: { flexDirection: "row", gap: 8, marginBottom: 12 },
-  inputWrap: {
-    flex: 1, flexDirection: "row", alignItems: "center", gap: 8,
-    backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border,
-    borderRadius: 10, paddingHorizontal: 12, height: 44,
+
+  // Search + paste card
+  omni: { backgroundColor: theme.card, borderRadius: 14, borderWidth: 1, borderColor: theme.border, marginBottom: 10 },
+  omniFocus: { borderColor: theme.accent + "99" },
+  omniRow: { flexDirection: "row", alignItems: "center", height: 50, paddingRight: 7 },
+  omniIcon: { width: 44, alignItems: "center", justifyContent: "center" },
+  omniInput: { flex: 1, color: theme.text, fontSize: 15, height: 50, paddingVertical: 0 },
+  omniDivider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.border, marginLeft: 44 },
+  goBtn: { height: 34, paddingHorizontal: 14, borderRadius: 10, backgroundColor: theme.button, justifyContent: "center", marginLeft: 6 },
+  goTxt: { color: "#fff", fontWeight: "700", fontSize: 13 },
+  clearBtn: { width: 28, height: 28, borderRadius: 14, backgroundColor: "#ffffff14", alignItems: "center", justifyContent: "center", marginHorizontal: 4 },
+  addBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: theme.button, alignItems: "center", justifyContent: "center", marginLeft: 6 },
+  addBtnOff: { backgroundColor: "#ffffff0d" },
+  linkHint: { color: theme.dim, fontSize: 12, lineHeight: 17, marginTop: -2, marginBottom: 10, paddingHorizontal: 4 },
+
+  // On-phone downloads banner
+  dlBanner: {
+    flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: theme.card, borderWidth: 1,
+    borderColor: theme.border, borderRadius: 12, paddingVertical: 10, paddingLeft: 12, paddingRight: 8, marginBottom: 10,
   },
-  input: { flex: 1, color: theme.text, height: 44 },
-  searchBtn: { backgroundColor: theme.button, borderRadius: 10, paddingHorizontal: 18, justifyContent: "center", minWidth: 46, alignItems: "center" },
-  searchBtnTxt: { color: "#fff", fontWeight: "700" },
-  linkRow: { marginTop: 10 },
-  linkPill: { alignSelf: "flex-start", backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  linkPillTxt: { color: theme.dim, fontSize: 12.5 },
-  linkBox: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 12, padding: 10 },
-  linkInput: { color: theme.text, fontSize: 13, minHeight: 44, textAlignVertical: "top" },
-  linkBtns: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 8 },
-  linkCancel: { paddingVertical: 8, paddingHorizontal: 6 },
-  linkCancelTxt: { color: theme.dim, fontSize: 12.5 },
-  dlPill: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 10, padding: 10, marginBottom: 12 },
-  dlPillTxt: { color: theme.text, fontSize: 13, flex: 1 },
-  section: { color: theme.sub, fontWeight: "700", fontSize: 13, textTransform: "uppercase", marginTop: 16, marginBottom: 8 },
-  sectionRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" },
-  sectionAction: { color: theme.accent, fontSize: 12, fontWeight: "600" },
-  contCard: { width: 120 },
-  waitRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8 },
-  feedGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between" },
-  feedCell: { width: "48%", marginBottom: 16 },
-  feedTitle: { color: theme.text, fontSize: 13, marginTop: 6 },
-  feedMeta: { color: theme.dim, fontSize: 11, marginTop: 2 },
-  feedMore: { alignSelf: "center", marginTop: 4, marginBottom: 8, paddingHorizontal: 18, paddingVertical: 8, borderRadius: 10, backgroundColor: theme.card },
-  savedCard: { width: 96 },
-  hero: { borderRadius: 16, overflow: "hidden", borderWidth: 1, borderColor: "#ffffff1a", padding: 14, marginTop: 8, backgroundColor: theme.card },
-  heroKicker: { color: theme.sub, fontSize: 11, fontWeight: "800", letterSpacing: 1.2, marginBottom: 10 },
-  heroRow: { flexDirection: "row", alignItems: "center", gap: 14 },
-  heroTitle: { color: theme.text, fontSize: 17, fontWeight: "700" },
-  heroAuthor: { color: theme.sub, marginTop: 2 },
-  heroMeta: { color: theme.dim, fontSize: 12, marginTop: 6 },
-  heroPlay: { width: 52, height: 52, borderRadius: 26, alignItems: "center", justifyContent: "center" },
-  heroTrack: { height: 4, backgroundColor: "#ffffff1f", borderRadius: 2, marginTop: 14 },
-  heroFill: { height: 4, backgroundColor: theme.accent, borderRadius: 2 },
-  progressTrack: { height: 3, backgroundColor: theme.border, borderRadius: 2, marginTop: 6 },
-  progressFill: { height: 3, backgroundColor: theme.accent, borderRadius: 2 },
-  contTitle: { color: theme.text, fontSize: 12, marginTop: 5 },
-  contMeta: { color: theme.dim, fontSize: 11, marginTop: 2 },
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  chip: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9 },
-  chipTxt: { color: theme.text, fontWeight: "600" },
-  emptyBox: { alignItems: "center", marginTop: 36, gap: 10, paddingHorizontal: 20 },
+  dlTop: { flexDirection: "row", alignItems: "baseline", gap: 8 },
+  dlTxt: { color: theme.text, fontSize: 13, fontWeight: "600", flex: 1 },
+  dlPct: { color: theme.sub, fontSize: 12, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  iconBadge: { width: 36, height: 36, borderRadius: 18, backgroundColor: theme.accent + "22", alignItems: "center", justifyContent: "center" },
+  track: { height: 3, backgroundColor: theme.border, borderRadius: 2, marginTop: 7, overflow: "hidden" },
+  fill: { height: 3, backgroundColor: theme.accent, borderRadius: 2 },
+
+  // Sections
+  sectionRow: { flexDirection: "row", alignItems: "center", marginTop: 26, marginBottom: 10, minHeight: 20 },
+  section: { color: theme.sub, fontWeight: "700", fontSize: 13, letterSpacing: 0.6, textTransform: "uppercase", flexShrink: 1 },
+  count: {
+    color: theme.sub, fontSize: 11, fontWeight: "700", backgroundColor: "#ffffff12", borderRadius: 8,
+    paddingHorizontal: 7, paddingVertical: 1, marginLeft: 8, overflow: "hidden", fontVariant: ["tabular-nums"],
+  },
+  sectionAction: { color: theme.accent, fontSize: 13, fontWeight: "600" },
+  bleed: { marginHorizontal: -PAD },
+  homeContent: { paddingHorizontal: PAD, paddingBottom: 96 },
+  shelf: { gap: 12, paddingHorizontal: PAD },
+  shelfCard: { width: SHELF },
+  cardTitle: { color: theme.text, fontSize: 12.5, fontWeight: "600", lineHeight: 16, marginTop: 7 },
+  cardMeta: { color: theme.dim, fontSize: 11.5, marginTop: 2 },
+
+  // TorBox queue (inset grouped list)
+  group: { backgroundColor: theme.card, borderRadius: 14, borderWidth: 1, borderColor: theme.border, overflow: "hidden" },
+  groupSep: { height: StyleSheet.hairlineWidth, backgroundColor: theme.border, marginLeft: 70 },
+  qRow: { flexDirection: "row", alignItems: "flex-start", paddingRight: 2 },
+  qMain: { flex: 1, flexDirection: "row", alignItems: "flex-start", gap: 12, paddingVertical: 12, paddingLeft: 12 },
+  qTitle: { color: theme.text, fontWeight: "600", fontSize: 14 },
+  qMeta: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 5 },
+  statusChip: { fontSize: 11, fontWeight: "700", borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2, overflow: "hidden", fontVariant: ["tabular-nums"] },
+  qWhen: { color: theme.dim, fontSize: 11.5, flexShrink: 1 },
+  qDetail: { color: theme.dim, fontSize: 12, lineHeight: 16, marginTop: 5 },
+  qStop: { width: 40, height: 46, marginTop: 12, alignItems: "center", justifyContent: "center" }, // centred on the cover
+  emptyQueue: { flexDirection: "row", alignItems: "center", gap: 12, padding: 14 },
+  emptyTitle: { color: theme.text, fontWeight: "600", fontSize: 14 },
+  emptyTxt: { color: theme.dim, fontSize: 12.5, lineHeight: 17, marginTop: 2 },
+
+  // Chips
+  chipRow: { gap: 8, paddingHorizontal: PAD },
+  chip: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 18, paddingHorizontal: 15, height: 36, justifyContent: "center", maxWidth: 220 },
+  chipTxt: { color: theme.text, fontWeight: "600", fontSize: 13.5 },
+
+  // Latest additions
+  feedGrid: { flexDirection: "row", flexWrap: "wrap", columnGap: GRID_GAP, rowGap: 18 },
+  instantBadge: {
+    position: "absolute", top: 6, right: 6, width: 22, height: 22, borderRadius: 11, overflow: "hidden",
+    backgroundColor: "#000000a6", color: "#fde047", fontSize: 11, textAlign: "center", lineHeight: 22,
+  },
+
+  // Notices, buttons, empty states
+  notice: { padding: 16, gap: 6 },
+  noticeHead: { flexDirection: "row", alignItems: "center", gap: 8 },
+  warnDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: theme.warn },
+  noticeTitle: { color: theme.text, fontWeight: "700", fontSize: 15, flexShrink: 1 },
+  noticeTxt: { color: theme.sub, fontSize: 13, lineHeight: 18 },
+  noticeErr: { color: theme.dim, fontSize: 11.5, lineHeight: 16 }, // raw cause, for the curious — not the headline
+  accentBtn: { alignSelf: "flex-start", minHeight: 40, justifyContent: "center", backgroundColor: theme.accent + "26", borderRadius: 10, paddingHorizontal: 18, marginTop: 6 },
+  accentTxt: { color: theme.accent, fontWeight: "700" },
+  secondaryBtn: { alignSelf: "flex-start", minHeight: 40, justifyContent: "center", backgroundColor: "#ffffff0d", borderWidth: 1, borderColor: theme.border, borderRadius: 10, paddingHorizontal: 16, marginTop: 4 },
+  secondaryBtnWide: { minHeight: 44, alignItems: "center", justifyContent: "center", backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 12, marginTop: 20 },
+  secondaryTxt: { color: theme.text, fontWeight: "600" },
+  emptyBox: { alignItems: "center", marginTop: 32, gap: 10, paddingHorizontal: 20 },
   hello: { color: theme.dim, textAlign: "center", lineHeight: 20 },
-  row: { flexDirection: "row", gap: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.border },
+
+  // Search results
+  resultCount: { color: theme.dim, fontSize: 12.5, marginTop: 2, marginBottom: 8 },
+  row: { flexDirection: "row", gap: 12, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.border },
   title: { color: theme.text, fontWeight: "600" },
   author: { color: theme.sub, fontSize: 13, marginTop: 1 },
   meta: { color: theme.dim, fontSize: 12, marginTop: 3 },
@@ -753,9 +937,6 @@ const styles = StyleSheet.create({
   filterChipActive: { backgroundColor: theme.button, borderColor: theme.button },
   filterChipTxt: { color: theme.sub, fontWeight: "600", fontSize: 13 },
   filterChipTxtActive: { color: "#fff" },
-  err: { color: "#f87171", textAlign: "center" },
-  retry: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 8, paddingHorizontal: 16, paddingVertical: 8 },
-  retryTxt: { color: theme.text, fontWeight: "600" },
   more: { alignItems: "center", paddingVertical: 16 },
   moreTxt: { color: theme.accent, fontWeight: "700" },
 });

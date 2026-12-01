@@ -944,3 +944,23 @@ test("a storage inspection error keeps offline metadata and retries inspection b
   expect(player.resumeOrLoad).toHaveBeenCalledWith(expect.objectContaining({ downloaded: true, files }), false);
   expect(await library.getBook("disk-error")).toMatchObject({ downloaded: true, files, progress: { position: 1234 } });
 });
+
+test("the Download tab lists the TorBox queue with status chips; tap opens, long-press and × stop waiting", async () => {
+  const waiting = require("../waiting");
+  await waiting.waitFor({ id: "q1", title: "Queued Book", author: "A" }, "Downloading on TorBox (40%). Try again shortly.");
+  await waiting.waitFor({ id: "q2", title: "Stuck Book" }, "Stalled on TorBox (0%): nobody is sharing this upload right now. Try another search result, or check back later.");
+  await render(<SearchScreen nav={nav} />);
+  const clear = screen.queryByLabelText("Clear search"); // results kept from an earlier test
+  if (clear) await fireEvent.press(clear);
+  expect(await screen.findByText("Queued Book")).toBeTruthy();
+  expect(screen.getByText("Downloading")).toBeTruthy(); // state chip
+  expect(screen.getByText(/^40% · checked/)).toBeTruthy(); // progress + freshness beside it
+  expect(screen.getByText("Stalled")).toBeTruthy();
+  expect(screen.getByText(/nobody is sharing this upload/)).toBeTruthy(); // problems explain themselves
+  await fireEvent.press(screen.getByText("Queued Book"));
+  expect(nav.navigate).toHaveBeenCalledWith("book", { item: { id: "q1", title: "Queued Book", author: "A", poster: null } });
+  await fireEvent(screen.getByLabelText(/^Open Queued Book/), "longPress");
+  await waitFor(() => expect(screen.queryByText("Queued Book")).toBeNull());
+  await fireEvent.press(screen.getByLabelText("Stop waiting for Stuck Book"));
+  expect(await screen.findByText("Nothing on TorBox yet")).toBeTruthy();
+});
