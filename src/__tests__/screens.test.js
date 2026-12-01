@@ -967,7 +967,7 @@ test("the Download tab lists the TorBox queue with status chips; tap opens, long
   expect(await screen.findByText("Nothing on TorBox yet")).toBeTruthy();
 });
 
-test("discover: Goodreads shelf is a second source; tiles render and a tap runs an ABB search", async () => {
+test("discover: shelf tiles render; a tap runs a PirateBay search (4.7.0: shelf is the only feed)", async () => {
   require("../../screens/SearchScreen").__resetFeedForTests();
   await AsyncStorage.setItem("bustaudio_solo_gr_user", "7");
   api.shelf.mockResolvedValueOnce([
@@ -976,17 +976,15 @@ test("discover: Goodreads shelf is a second source; tiles render and a tap runs 
   await render(<SearchScreen nav={nav} />);
   const clear = screen.queryByLabelText("Clear search"); // results kept from an earlier test
   if (clear) await fireEvent.press(clear);
-  await fireEvent.press(await screen.findByText("Goodreads shelf"));
   await waitFor(() => expect(api.shelf).toHaveBeenCalledTimes(1));
   expect(await screen.findByText("Dune")).toBeTruthy();
   expect(screen.getByText("From your shelf")).toBeTruthy();
-  // No torrent was touched: Goodreads rows are a wish list; the tap searches ABB.
+  // No torrent was touched: Goodreads rows are a wish list; the tap searches.
   api.search.mockResolvedValueOnce([]);
   await fireEvent.press(screen.getByText("Dune"));
   await waitFor(() => expect(api.search).toHaveBeenCalledWith("Dune Frank", 1, expect.any(Function)));
-  // Hand the module-level source pick back so later tests see the default.
   await fireEvent.press(screen.getByLabelText("Clear search"));
-  await fireEvent.press(screen.getByText("Latest from ABB"));
+  require("../../screens/SearchScreen").__resetFeedForTests();
 });
 
 test("discover: the Goodreads shelf is the default Discover feed (no setup)", async () => {
@@ -1001,27 +999,23 @@ test("discover: the Goodreads shelf is the default Discover feed (no setup)", as
   require("../../screens/SearchScreen").__resetFeedForTests();
 });
 
-test("discover: an explicitly blank Goodreads field in Settings opts out to ABB listings", async () => {
+test("discover: an explicitly blank Goodreads field in Settings opts out — hint, not a feed", async () => {
   require("../../screens/SearchScreen").__resetFeedForTests();
   await AsyncStorage.setItem("bustaudio_solo_gr_user", "off"); // explicit opt-out
   await render(<SearchScreen nav={nav} />);
-  expect(await screen.findByText("Latest additions")).toBeTruthy();
-  expect(screen.queryByText("Goodreads shelf")).toBeNull(); // no toggle, no shelf
+  expect(await screen.findByText(/Enter your Goodreads user number/)).toBeTruthy();
+  expect(screen.queryByText("From your shelf")).toBeNull(); // shelf section stays hidden
   expect(api.shelf).not.toHaveBeenCalled();
 });
 
-test("discover: when ABB fails with the shelf configured, covers appear instead of an error card", async () => {
+test("discover: Goodreads failure shows an honest shelf error card (no ABB fallback to hide behind)", async () => {
   require("../../screens/SearchScreen").__resetFeedForTests();
   await AsyncStorage.setItem("bustaudio_solo_gr_user", "7");
-  api.latest.mockRejectedValue(new Error("AudiobookBay is not answering.")); // persistent: chip retries land here too
-  api.shelf.mockResolvedValue([
-    { id: "gr:9", source: "Goodreads", title: "Relic", author: "A", poster: null, cached: null, search: "Relic A" },
-  ]);
+  api.shelf.mockRejectedValue(new Error("Goodreads is not answering."));
   await render(<SearchScreen nav={nav} />);
-  expect(await screen.findByText("Relic")).toBeTruthy(); // shelf default feed
-  // Deliberately switch to the broken ABB feed: it must bounce back to the shelf.
-  await fireEvent.press(screen.getByText("Latest from ABB"));
-  expect(await screen.findByText("Relic")).toBeTruthy(); // fell back, no dead end
-  expect(screen.queryByText(/Couldn.t reach/)).toBeNull();
-  expect(screen.getByText("From your shelf")).toBeTruthy();
+  const clear = screen.queryByLabelText("Clear search");
+  if (clear) await fireEvent.press(clear);
+  expect(await screen.findByText("Couldn’t reach Goodreads")).toBeTruthy();
+  expect(screen.getByText("Try again")).toBeTruthy();
+  require("../../screens/SearchScreen").__resetFeedForTests();
 });
