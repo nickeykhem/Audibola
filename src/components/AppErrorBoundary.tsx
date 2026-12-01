@@ -16,13 +16,13 @@ export class AppErrorBoundary extends Component<Props, State> {
   }
 
   restart = () => this.setState((state) => ({ error: null, report: null, resetKey: state.resetKey + 1 }));
-  share = () => this.state.report ? Share.share({ title: "BusTAudio diagnostics", message: this.state.report }) : undefined;
+  share = () => this.state.report ? Share.share({ title: "Audibola diagnostics", message: this.state.report }) : undefined;
 
   render() {
     if (!this.state.error) return <React.Fragment key={this.state.resetKey}>{this.props.children}</React.Fragment>;
     return (
       <View style={styles.root} accessibilityRole="alert">
-        <Text style={styles.title}>BusTAudio hit a problem</Text>
+        <Text style={styles.title}>Audibola hit a problem</Text>
         <Text style={styles.body}>Your library and listening progress are safe. Restart this screen, or share a privacy-filtered report if it keeps happening.</Text>
         <TouchableOpacity accessibilityRole="button" style={styles.primary} onPress={this.restart}>
           <Text style={styles.primaryText}>Restart app view</Text>

@@ -1,16 +1,16 @@
-# BusTAudio — Android and Windows
+# Audibola — Android and Windows
 
-An Expo/React Native audiobook app for the [BusTAudio backend](#related-projects): search,
+An Expo/React Native audiobook app for the [Audibola backend](#related-projects): search,
 **stream**, **offline download**, background playback with lock-screen controls,
 chapters, bookmarks, a sleep timer, and **Continue Listening** with saved progress.
 
 It talks to your server's `/app` API. Users configure it once by pasting their
-BusTAudio install link (the same link they'd use in Stremio).
+Audibola install link (the same link they'd use in Stremio).
 
 ## Downloads
 
-- [Android 3.3.2 APK](https://github.com/AFK-Goblin/BusTAudioBooks-App/releases/download/v3.3.2/BusTAudioBooks-3.3.2.apk)
-- [Windows 1.1.0 installer (64-bit)](https://github.com/AFK-Goblin/BusTAudioBooks-App/releases/download/desktop-v1.1.0/BusTAudio-Setup-1.1.0-x64.exe)
+- [Android 3.3.2 APK](https://github.com/AFK-Goblin/Audibola-App/releases/download/v3.3.2/Audibola-3.3.2.apk)
+- [Windows 1.1.0 installer (64-bit)](https://github.com/AFK-Goblin/Audibola-App/releases/download/desktop-v1.1.0/Audibola-Setup-1.1.0-x64.exe)
 
 Install over your existing app to retain its data. If you used the Windows portable ZIP, close it and run the installer once; use the Start menu copy afterward to receive automatic updates. Windows releases use `desktop-v…` tags and the `desktop-stable` update feed. Android uses `v…` tags and remains GitHub's latest release for the server's Android update lookup.
 
@@ -197,13 +197,13 @@ Lint currently reports the existing warning backlog but must have zero errors.
 
 ## Related projects
 
-- **BusTAudio backend / Stremio addon** — the server this app talks to; it
+- **Audibola backend / Stremio addon** — the server this app talks to; it
   generates the install link on its `/configure` page and serves the `/app` API.
-  https://github.com/AFK-Goblin/BusTAudioBooks
+  https://github.com/AFK-Goblin/Audibola
 
 ## Android home-screen widgets (3.3.2)
 
-The native widgets show the current audiobook and playback controls in the app's plum theme. Choose a 1×4 column, 4×1 player bar, 2×2 compact, 2×3 cover or 4×2 wide preset. Layouts adapt to the actual space available, showing chapter and progress details where they fit. All presets use the notification's player and respect the skip intervals in Settings; tap the book to open BusTAudio.
+The native widgets show the current audiobook and playback controls in the app's plum theme. Choose a 1×4 column, 4×1 player bar, 2×2 compact, 2×3 cover or 4×2 wide preset. Layouts adapt to the actual space available, showing chapter and progress details where they fit. All presets use the notification's player and respect the skip intervals in Settings; tap the book to open Audibola.
 
 All five presets require installing the signed 3.3.2 APK over the existing app; native widgets cannot arrive through an older Expo update channel. Keep the same package/signing key to preserve local data. After installation, open the app once, then use your launcher's widget picker to add and resize a widget. Cell dimensions depend on the launcher.
 
@@ -211,4 +211,4 @@ When Android has fully stopped the player, a control opens the app to restore pl
 
 Build verification: npx eas-cli build --platform android --profile preview-widget runs native unit tests before assembling the APK. Local native policy tests can also run with node scripts/test-widget-policy.cjs (requires Java, kotlinc, JUNIT_JAR and HAMCREST_JAR). The widget plugin copies tracked Kotlin/XML/tests during Expo prebuild.
 
-Current delivery status: signed 3.3.2 APK published with native tests passing. Signature matches the prior 3.2.0 release; all five packaged widget presets were verified. [Release notes and APK](https://github.com/AFK-Goblin/BusTAudioBooks-App/releases/tag/v3.3.2). Launcher rendering, actual taps and in-place upgrade still need physical Android device validation. Mobile CI's Expo Doctor check currently reports newer SDK patch recommendations; the published APK retains the locked dependencies from its verified cloud build.
+Current delivery status: signed 3.3.2 APK published with native tests passing. Signature matches the prior 3.2.0 release; all five packaged widget presets were verified. [Release notes and APK](https://github.com/AFK-Goblin/Audibola-App/releases/tag/v3.3.2). Launcher rendering, actual taps and in-place upgrade still need physical Android device validation. Mobile CI's Expo Doctor check currently reports newer SDK patch recommendations; the published APK retains the locked dependencies from its verified cloud build.

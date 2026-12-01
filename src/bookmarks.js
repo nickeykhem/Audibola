@@ -16,5 +16,5 @@ export function bookmarksText(book) {
   );
   const head = book.author ? `${book.title} — ${book.author}` : book.title;
   const lines = marks.map((bm) => `• ${bookmarkPlace(book, bm)}${bm.note ? ` — ${bm.note}` : ""}`);
-  return [head, "Bookmarks from BusTAudioBooks", "", ...lines].join("\n");
+  return [head, "Bookmarks from Audibola", "", ...lines].join("\n");
 }

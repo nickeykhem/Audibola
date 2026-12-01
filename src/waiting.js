@@ -83,7 +83,7 @@ export function checkWaiting({ startDownloads = true, notifyReady = false } = {}
         w.status = "Ready on TorBox — open the app to start the download.";
         if (notifyReady && !w.announced) {
           w.announced = true;
-          await notify("Ready to download", `“${w.title}” is ready on TorBox. Open BusTAudioBooks to download it.`, { screen: "library" });
+          await notify("Ready to download", `“${w.title}” is ready on TorBox. Open Audibola to download it.`, { screen: "library" });
         }
         continue;
       }

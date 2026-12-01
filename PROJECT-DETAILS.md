@@ -1,4 +1,4 @@
-# BusTAudio Solo — project details
+# Audibola Solo — project details
 
 Personal, self-contained Android audiobook app. **No Stremio, no server** — everything
 runs on the phone. Registered here 2026-11-30; this folder is the catalog copy
@@ -11,7 +11,11 @@ lives at `~/audiobook-lab/BusTAudioBooks-App`.
   2026-11-30 the Archive.org feed was REMOVED ("free book rubbish") — no fallback
   mixing, even when ABB is unreachable the app says so instead. The archiveorg module
   stays only so `arv:` ids saved by 4.1.0/4.1.1 still stream from the library.
-- Bottom tabs: **Library / Discover / Settings**. Discover = the ABB homepage, as-is
+- Bottom tabs: **Library / Download / Settings** (v4.2.0). The middle tab is
+  download-first: always-open "Add a book via TorBox" card (page URL / magnet / hash),
+  "On TorBox" queue (tap = status, long-press = remove), then WANT TO LISTEN, a demoted
+  "Search AudiobookBay" row, Browse chips and the ABB homepage feed ("LATEST ADDITIONS")
+  as secondary — ABB blocks scraping ~3 days, links still work through TorBox.
   ("LATEST ADDITIONS"); homepage curation order is preserved and instant-only does
   NOT filter browsing (it is a stream-time policy only).
 - **Paste-a-link import** (v4.1.3): pill under the search bar → paste an ABB book

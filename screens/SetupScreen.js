@@ -45,7 +45,7 @@ export default function SetupScreen({ nav }) {
   return (
     <KeyboardAvoidingView style={styles.wrap} behavior={Platform.OS === "ios" ? "padding" : "height"}>
       <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled">
-      <Text style={styles.h1}>BusTAudio</Text>
+      <Text style={styles.h1}>Audibola</Text>
       <Text style={styles.sub}>Everything runs on this phone — no server to run.</Text>
       <View style={styles.steps}>
         <Text style={styles.step}>1. Sign in at torbox.app, open Settings → API, and copy your API key.</Text>

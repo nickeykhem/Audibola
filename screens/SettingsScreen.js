@@ -176,7 +176,7 @@ export default function SettingsScreen({ nav }) {
 
   async function shareBackup() {
     try {
-      await Share.share({ title: "BusTAudio backup", message: await buildBackup() });
+      await Share.share({ title: "Audibola backup", message: await buildBackup() });
     } catch (e) {
       Alert.alert("Couldn't make a backup", e.message || "Try again.");
     }

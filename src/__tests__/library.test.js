@@ -115,7 +115,7 @@ test("bookmarks read well when shared, and books are listed by their latest book
     bookmarks: [{ position: 3723, trackIndex: 1, createdAt: 5, note: "Fear is the mind-killer" }, { position: 65, trackIndex: 0, createdAt: 9 }],
   };
   expect(bookmarksText(book)).toBe(
-    "Dune — Frank Herbert\nBookmarks from BusTAudioBooks\n\n• Part 1 · 1:05\n• Part 2 · 1:02:03 — Fear is the mind-killer",
+    "Dune — Frank Herbert\nBookmarks from Audibola\n\n• Part 1 · 1:05\n• Part 2 · 1:02:03 — Fear is the mind-killer",
   );
   await upsertBook(book);
   await upsertBook({ id: "h", title: "Hobbit", files: [{}], bookmarks: [{ position: 1, trackIndex: 0, createdAt: 20 }] });

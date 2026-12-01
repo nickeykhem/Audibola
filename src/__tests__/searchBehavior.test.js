@@ -11,6 +11,7 @@ jest.mock("../player", () => ({
   pause: jest.fn(async () => {}),
 }));
 jest.mock("../downloadStore", () => ({ useDownloads: () => [] }));
+jest.mock("../waiting", () => ({ useWaiting: () => [], stopWaiting: jest.fn(async () => {}) }));
 jest.mock("../stats", () => ({ useListeningStats: () => null }));
 jest.mock("../series", () => ({
   continueSeries: jest.fn(async () => []),

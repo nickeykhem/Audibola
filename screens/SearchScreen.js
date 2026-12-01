@@ -12,6 +12,7 @@ import { getLibrary, wantToListen } from "../src/library";
 import { continueSeries, seriesNews, becauseYouListened, comingLabel } from "../src/series";
 import { showToast } from "../src/toast";
 import { resumeOrLoad } from "../src/player";
+import { useWaiting, stopWaiting } from "../src/waiting";
 import { useDownloads } from "../src/downloadStore";
 import { CoverArt, CoverBackdrop, PlayPauseIcon, SkeletonRows } from "../src/ui";
 import { SearchIcon, CloseIcon, NoteGlyph, ChevronIcon } from "../src/icons";
@@ -55,7 +56,7 @@ export default function SearchScreen({ nav, params = {} }) {
   const [feedErr, setFeedErr] = useState(feedCache.err);
   const [feedPage, setFeedPage] = useState(feedCache.page);
   // "Paste a link" import: browse the site in a browser, bring the book back.
-  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(true);
   const [linkText, setLinkText] = useState("");
   const [linkBusy, setLinkBusy] = useState(false);
   const downloads = useDownloads();
@@ -212,6 +213,8 @@ export default function SearchScreen({ nav, params = {} }) {
     cache = emptyCache();
   }
 
+  const waiting = useWaiting();
+
   async function addLink() {
     const raw = linkText.trim();
     if (!raw || linkBusy) return;
@@ -220,7 +223,7 @@ export default function SearchScreen({ nav, params = {} }) {
       const j = await importLink(raw);
       const it = j && j.results && j.results[0];
       if (!it) throw new Error("Nothing found at that link.");
-      setLinkText(""); setLinkOpen(false);
+      setLinkText("");
       nav.navigate("book", { item: it });
     } catch (e) {
       showToast((e && e.message) || "Could not import that link.");
@@ -255,7 +258,7 @@ export default function SearchScreen({ nav, params = {} }) {
         </TouchableOpacity>
       ) : null}
       {nav.depth > 1 ? (
-        <Text style={styles.brand}>BusTAudioBooks</Text>
+        <Text style={styles.brand}>Audibola</Text>
       ) : (
         <View style={styles.greetingBox}>
           <Text style={[styles.brand, { marginBottom: 0 }]}>{greeting(new Date().getHours())}</Text>
@@ -266,6 +269,28 @@ export default function SearchScreen({ nav, params = {} }) {
           ) : null}
         </View>
       )}
+
+      <View style={styles.linkBox}>
+        <Text style={styles.section}>Add a book via TorBox</Text>
+        <TextInput
+          style={styles.linkInput}
+          placeholder="Paste a book page link, magnet, or 40-char hash…"
+          placeholderTextColor={theme.dim}
+          value={linkText}
+          onChangeText={setLinkText}
+          autoCapitalize="none"
+          autoCorrect={false}
+          multiline
+          onSubmitEditing={addLink}
+          accessibilityLabel="Link input"
+        />
+        <View style={styles.linkBtns}>
+          <TouchableOpacity style={styles.searchBtn} onPress={addLink} disabled={linkBusy || !linkText.trim()} accessibilityRole="button" accessibilityLabel="Add via TorBox">
+            {linkBusy ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.searchBtnTxt}>Add to TorBox</Text>}
+          </TouchableOpacity>
+        </View>
+        <Text style={styles.dim}>Works even while AudiobookBay blocks searching — browse in Chrome, paste the book’s link here, TorBox fetches it.</Text>
+      </View>
 
       <View style={styles.searchRow}>
         <View style={styles.inputWrap}>
@@ -288,37 +313,6 @@ export default function SearchScreen({ nav, params = {} }) {
         ) : (
           <TouchableOpacity style={styles.searchBtn} onPress={() => run()} accessibilityLabel="Search">
             <Text style={styles.searchBtnTxt}>Go</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-
-      <View style={styles.linkRow}>
-        {linkOpen ? (
-          <View style={styles.linkBox}>
-            <TextInput
-              style={styles.linkInput}
-              placeholder="Paste book page URL or magnet…"
-              placeholderTextColor={theme.dim}
-              value={linkText}
-              onChangeText={setLinkText}
-              autoCapitalize="none"
-              autoCorrect={false}
-              multiline
-              onSubmitEditing={addLink}
-              accessibilityLabel="Link input"
-            />
-            <View style={styles.linkBtns}>
-              <TouchableOpacity style={styles.searchBtn} onPress={addLink} disabled={linkBusy || !linkText.trim()} accessibilityRole="button" accessibilityLabel="Add via TorBox">
-                {linkBusy ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.searchBtnTxt}>Add via TorBox</Text>}
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.linkCancel} onPress={() => { setLinkOpen(false); setLinkText(""); }} accessibilityRole="button" accessibilityLabel="Cancel link import">
-                <Text style={styles.linkCancelTxt}>Cancel</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        ) : (
-          <TouchableOpacity style={styles.linkPill} onPress={() => setLinkOpen(true)} accessibilityRole="button" accessibilityHint="Paste a book page link and TorBox will handle it">
-            <Text style={styles.linkPillTxt}>🔗 Have a book link? Paste it — TorBox handles it</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -421,6 +415,29 @@ export default function SearchScreen({ nav, params = {} }) {
                   </TouchableOpacity>
                 ))}
               </ScrollView>
+            </View>
+          )}
+
+          {waiting.length > 0 && (
+            <View style={{ marginTop: 8 }}>
+              <Text style={styles.section}>On TorBox</Text>
+              {waiting.map((w) => (
+                <TouchableOpacity
+                  key={w.id}
+                  style={styles.waitRow}
+                  onPress={() => nav.navigate("book", { item: { id: w.id, title: w.title, author: w.author, poster: w.poster } })}
+                  onLongPress={() => stopWaiting(w.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${w.title}, ${w.status || "queued on TorBox"}`}
+                >
+                  <CoverArt uri={w.poster} size={48} radius={8} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.contTitle} numberOfLines={1}>{w.title}</Text>
+                    <Text style={styles.dim} numberOfLines={1}>{w.status || "Queued on TorBox — tap to check"}</Text>
+                  </View>
+                  <Text style={styles.todayMore}>›</Text>
+                </TouchableOpacity>
+              ))}
             </View>
           )}
 
@@ -693,6 +710,7 @@ const styles = StyleSheet.create({
   sectionRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" },
   sectionAction: { color: theme.accent, fontSize: 12, fontWeight: "600" },
   contCard: { width: 120 },
+  waitRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8 },
   feedGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between" },
   feedCell: { width: "48%", marginBottom: 16 },
   feedTitle: { color: theme.text, fontSize: 13, marginTop: 6 },

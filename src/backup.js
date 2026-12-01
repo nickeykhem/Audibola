@@ -47,10 +47,10 @@ export async function restoreBackup(text) {
   try {
     data = JSON.parse(String(text || "").trim());
   } catch (_) {
-    throw new Error("That isn't a BusTAudio backup — paste the whole text you saved.");
+    throw new Error("That isn't an Audibola backup — paste the whole text you saved.");
   }
   if (!data || data.format !== BACKUP_FORMAT || !Array.isArray(data.books)) {
-    throw new Error("That isn't a BusTAudio backup — paste the whole text you saved.");
+    throw new Error("That isn't an Audibola backup — paste the whole text you saved.");
   }
   if (data.version > BACKUP_VERSION) throw new Error("This backup comes from a newer app version. Update the app first.");
   const result = await mergeBackupBooks(data.books.filter((b) => b && typeof b.id === "string" && b.id && typeof b.title === "string"));

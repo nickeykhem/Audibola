@@ -24,7 +24,7 @@ import { checkWaiting } from "./src/waiting";
 import { useToast } from "./src/toast";
 import { PlayPauseIcon, CoverArt, useClock } from "./src/ui";
 import { formatTime } from "./src/format";
-import { CompassIcon, LibraryIcon, SlidersIcon, JumpIcon } from "./src/icons";
+import { DownloadIcon, LibraryIcon, SlidersIcon, JumpIcon } from "./src/icons";
 import { STATUS_PAD, LayoutContext, tabBarMetrics } from "./src/layout";
 import { AppErrorBoundary } from "./src/components/AppErrorBoundary";
 import { WhatsNewSheet } from "./src/components/WhatsNewSheet";
@@ -295,7 +295,7 @@ function UpdateBar({ text, action, onPress, onDismiss }) {
 
 const TABS = [
   { name: "library", label: "Library", Icon: LibraryIcon },
-  { name: "search", label: "Discover", Icon: CompassIcon },
+  { name: "search", label: "Download", Icon: DownloadIcon },
   { name: "settings", label: "Settings", Icon: SlidersIcon },
 ];
 

@@ -46,7 +46,7 @@ export function buildMediaItems(book: Book) {
     mediaId: `${book.id}:${index}`,
     url: file.uri || file.url || "",
     title: partTitle(book, file, index, files.length),
-    artist: book.author || "BusTAudio",
+    artist: book.author || "Audibola",
     albumTitle: book.title,
     ...(book.poster ? { artworkUrl: book.poster } : {}),
     extras: { bookId: book.id, trackIndex: index },

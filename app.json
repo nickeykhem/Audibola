@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "BusTAudioBooks",
-    "slug": "bustaudio",
-    "version": "4.1.5",
+    "name": "Audibola",
+    "slug": "audibola",
+    "version": "4.2.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#15101c",
@@ -11,7 +11,7 @@
     ],
     "android": {
       "package": "com.bustaudio.app",
-      "versionCode": 15,
+      "versionCode": 16,
       "backgroundColor": "#15101c",
       "permissions": [
         "INTERNET",
@@ -25,7 +25,7 @@
         "backgroundColor": "#15101c"
       }
     },
-    "runtimeVersion": "4.1.5",
+    "runtimeVersion": "4.2.0",
     "updates": {
       "fallbackToCacheTimeout": 0,
       "url": "https://u.expo.dev/836379ac-471a-4dd9-90d0-954f2fd42401"

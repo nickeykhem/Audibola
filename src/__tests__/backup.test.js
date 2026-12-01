@@ -78,7 +78,7 @@ test("Want to Listen survives a backup", async () => {
 });
 
 test("anything that isn't a backup is refused with a clear message", async () => {
-  await expect(restoreBackup("hello")).rejects.toThrow("That isn't a BusTAudio backup");
-  await expect(restoreBackup(JSON.stringify({ format: "something-else", books: [] }))).rejects.toThrow("That isn't a BusTAudio backup");
+  await expect(restoreBackup("hello")).rejects.toThrow("That isn't an Audibola backup");
+  await expect(restoreBackup(JSON.stringify({ format: "something-else", books: [] }))).rejects.toThrow("That isn't an Audibola backup");
   await expect(restoreBackup(JSON.stringify({ format: "bustaudio-backup", version: 99, books: [] }))).rejects.toThrow("newer app version");
 });
