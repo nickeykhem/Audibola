@@ -21,8 +21,23 @@
 // this is a personal shelf fetched once per 10 minutes from the user's own
 // device. Keep it that way — do not fan out or prefetch per-book pages.
 
+import { Dimensions } from "react-native";
+
 import { fetchHtml } from "./transport";
 import { TTLCache } from "./cache";
+
+// Cover cut requested from the Goodreads CDN. Phones ask for 600px (grid cells
+// are ~330 physical px — that's 1.8x, plenty). Tablets get 1000px: a Tab S10+
+// draws ~480 physical px per cell on a 340-ppi panel, where a 600px source is
+// only ~1.25x and reads soft — and for niche books with small originals the
+// CDN just caps at the original, so asking big never hurts, only phones pay.
+export function coverCut(shortestSidePx) {
+  return shortestSidePx >= 520 ? "_SX1000_" : "_SX600_";
+}
+
+const COVER_CUT = coverCut(
+  Math.min(Dimensions.get("window").width, Dimensions.get("window").height)
+);
 
 const shelfCache = new TTLCache(10 * 60 * 1000);
 
@@ -118,7 +133,7 @@ export function parseGoodreadsWidget(text) {
     const author = authorM ? stripTags(authorM[1]).replace(/^\s*by\s+/i, "") : "";
     const coverM = block.match(/<img[^>]+src="([^"]+gr-assets[^"]+)"/);
     const poster = coverM
-      ? decodeEntities(coverM[1]).replace(/_SX\d+_/g, "_SX600_")
+      ? decodeEntities(coverM[1]).replace(/_SX\d+_/g, COVER_CUT)
       : null;
     // The book id lives in the cover path: …/books/<ts>l/<bookId>._SX50_.jpg
     const idM = poster && poster.match(/\/(\d+)(?:\._|\.jpg)/);

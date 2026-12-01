@@ -6,6 +6,7 @@ import {
   parseGoodreadsUserId,
   goodreadsWidgetUrl,
   latestFromGoodreads,
+  coverCut,
 } from "../goodreads";
 import * as transport from "../transport";
 
@@ -48,7 +49,10 @@ describe("Goodreads shelf widget parser", () => {
     expect(b.author).toBe("J.D. Lasica");
     // Book id comes from the cover path, cover upscaled from the 50px thumb.
     expect(b.grBookId).toBe("40124754");
-    expect(b.poster).toContain("40124754._SX600_.jpg");
+    expect(b.poster).toContain(`40124754.${coverCut(750)}.jpg`);
+    expect(coverCut(390)).toBe("_SX600_"); // phone: 600px is 1.8x the grid cell
+    expect(coverCut(600)).toBe("_SX1000_"); // Tab S10+ is exactly 600dp wide
+    expect(coverCut(450)).toBe("_SX600_"); // even the biggest phones sit <=450dp
     expect(b.stars).toBeNull(); // all-inactive star row reads as "no rating"
   });
 
