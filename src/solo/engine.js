@@ -6,7 +6,7 @@
 // that plainly instead of substituting another catalogue. (Archive.org
 // remains decodeable for books saved to the library in earlier versions —
 // see itemid.js "arv:" — but is no longer searched or browsed.)
-import { searchAudiobookBay, latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS } from "./abb";
+import { searchAudiobookBay, latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS, hydrateAbbBook } from "./abb";
 import { parseImportLink } from "./linkimport";
 import { expandArchiveItem } from "./archiveorg";
 import { enrichWithin, details as fetchDetails, parseNameParts } from "./covers";
@@ -167,9 +167,17 @@ export async function importLink(input) {
 // /app/streams/:id equivalent — dispatches by id prefix.
 export async function getStreams(id, { force = false } = {}) {
   const settings = await getSettings();
-  const item = decodeItemId(id);
+  let item = decodeItemId(id);
   if (!item) throw new Error("Unknown book id — search again for this title.");
   if (item.legacyComic) throw new Error("Comics were removed in 3.0.");
+
+  // Lazy Discover rows carry title+cover only — no torrent yet. The book page
+  // (one paced fetch, 24 h cached) is opened NOW, when the user actually
+  // chose this book, not speculatively for all 15 feed rows.
+  if (!item.infohash && !item.magnet && item.detailUrl) {
+    const fresh = await hydrateAbbBook(item.detailUrl);
+    item = { ...item, ...fresh };
+  }
 
   // Archive.org books stream straight from archive.org (no TorBox, no key).
   if (item.archiveId) {

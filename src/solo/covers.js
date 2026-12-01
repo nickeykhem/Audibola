@@ -200,11 +200,12 @@ export async function details(raw) {
 // resolve in the background and fill the cache for the next search.
 const ENRICH_BUDGET_MS = 3000;
 export async function enrichWithin(items) {
-  const out = items.map((r) => ({ ...r, poster: null, author: parseNameParts(r.name).author || null }));
+  const out = items.map((r) => ({ ...r, poster: r.poster || null, author: parseNameParts(r.name).author || null }));
   const lookups = items.map((r, i) =>
     limitMeta(async () => {
+      if (out[i].poster) return; // a real cover from the site beats a guess
       const meta = await enrich(r.name);
-      out[i] = { ...r, poster: meta.poster || null, author: meta.author || null };
+      out[i] = { ...out[i], poster: meta.poster || null, author: meta.author || null };
     })()
   );
   await withTimeout(Promise.all(lookups), ENRICH_BUDGET_MS, undefined);

@@ -14,6 +14,7 @@ export function encodeItemId(item) {
     f: item.format || undefined,
     b: item.bitrate || undefined,
     s: item.size || undefined,
+    d: item.detailUrl || undefined, // lazy Discover rows hydrate via this
   };
   return ID_PREFIX + bytesToB64url(utf8Bytes(JSON.stringify(payload)));
 }
@@ -44,6 +45,7 @@ export function decodeItemId(id) {
       format: obj.f,
       bitrate: obj.b,
       size: obj.s,
+      detailUrl: obj.d,
       legacyComic: obj.t === "c" || obj.p === "m",
     };
   } catch (_) {

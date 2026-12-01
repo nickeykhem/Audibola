@@ -406,34 +406,70 @@ describe("ABB politeness pass (2026-12): lowercase, pacing, RSS latest", () => {
     await expect(abb.searchAudiobookBay({ abbDomain: "audiobookbay.lu" }, "dune", 1)).rejects.toThrow(/redirecting searches/i);
   });
 
-  test("latest() reads the /feed RSS and does not touch the homepage", async () => {
+  test("latest() renders from ONE homepage request — book pages stay lazy", async () => {
     const f = jest.fn(async (url) => {
       const u = String(url);
-      if (u.includes("/feed")) return { ok: true, status: 200, text: async () => feedXml };
-      if (u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
-      throw new Error(`unexpected fetch: ${u}`); // homepage must stay untouched
+      if (u.includes("/abss/")) throw new Error(`book page fetched eagerly: ${u}`);
+      return { ok: true, status: 200, text: async () => listHtml };
     });
     global.fetch = f;
     const abb = require("../abb");
     const res = await abb.latestAudiobookBay({ abbDomain: "audiobookbay.lu" }, 1);
-    expect(String(f.mock.calls[0][0])).toBe("https://audiobookbay.lu/feed");
-    expect(res.items.length).toBe(2);
-    expect(res.items.some((i) => i.name === "Another & More - Some Author")).toBe(true);
-  }, 15000);
-
-  test("latest() falls back to the homepage when the feed does not parse", async () => {
-    const f = jest.fn(async (url) => {
-      const u = String(url);
-      if (u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
-      return { ok: true, status: 200, text: async () => listHtml }; // HTML for /feed too → 0 items
-    });
-    global.fetch = f;
-    const abb = require("../abb");
-    const res = await abb.latestAudiobookBay({ abbDomain: "audiobookbay.lu" }, 1);
-    const urls = f.mock.calls.map((c) => String(c[0]));
-    expect(urls.some((u) => u.endsWith("/feed"))).toBe(true); // feed tried first
-    expect(urls.some((u) => u === "https://audiobookbay.lu/")).toBe(true); // homepage fallback used
+    expect(String(f.mock.calls[0][0])).toBe("https://audiobookbay.lu/");
+    expect(f.mock.calls.length).toBe(1); // ONE request renders the whole feed
     expect(res.items.length).toBeGreaterThan(0);
+    expect(res.items[0].infohash).toBe(null); // hash deferred to open time
+    expect(res.items[0].detailUrl).toContain("/abss/");
+  });
+
+  test("latest() falls back to the RSS feed when the homepage can't answer", async () => {
+    const f = jest.fn(async (url) => {
+      const u = String(url);
+      if (u === "https://audiobookbay.lu/") throw new TypeError("Network request failed");
+      if (u.includes("/feed")) return { ok: true, status: 200, text: async () => feedXml };
+      throw new Error(`unexpected fetch: ${u}`);
+    });
+    global.fetch = f;
+    const abb = require("../abb");
+    const res = await abb.latestAudiobookBay({ abbDomain: "audiobookbay.lu" }, 1);
+    expect(res.items.length).toBe(2);
+    expect(res.items.every((i) => i.infohash === null)).toBe(true);
+  });
+
+  test("list rows carry the post's real cover image and detail url", () => {
+    const { parseAbbList } = require("../abb");
+    const rows = parseAbbList(listHtml, "audiobookbay.lu");
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0].detailUrl).toContain("/abss/");
+    expect(rows[0].poster).toMatch(/^https:\/\//);
+  });
+
+  test("lazy Discover ids round-trip detailUrl without a hash", () => {
+    const id = encodeItemId({ infohash: null, magnet: null, name: "Lazy - Author", detailUrl: "https://audiobookbay.lu/abss/lazy/" });
+    const back = decodeItemId(id);
+    expect(back.infohash).toBe(null);
+    expect(back.detailUrl).toBe("https://audiobookbay.lu/abss/lazy/");
+  });
+
+  test("getStreams hydrates a lazy Discover row from its book page on open", async () => {
+    const f = jest.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
+      if (u.includes("checkcached")) return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+      if (u.includes("createtorrent")) return { ok: true, status: 200, json: async () => ({ success: true, data: { torrent_id: 5 } }) };
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    });
+    global.fetch = f;
+    const engine = require("../engine");
+    const id = encodeItemId({ infohash: null, magnet: null, name: "Lazy Book - Author", detailUrl: "https://audiobookbay.lu/abss/lazy-book/" });
+    const st = await engine.getStreams(id);
+    expect(f.mock.calls.some((c) => String(c[0]).includes("/abss/lazy-book/"))).toBe(true);
+    const add = f.mock.calls.find((c) => String(c[0]).includes("createtorrent"));
+    expect(add).toBeTruthy();
+    const body = add[1] && add[1].body;
+    const magnet = body instanceof FormData ? body.get("magnet") : String(body);
+    expect(magnet).toMatch(/btih:[0-9a-f]{40}/); // hash came from the book page
+    expect(st.ready).toBe(false); // queued, files not there yet
   }, 20000);
 
   test("parseAbbFeed decodes CDATA/entities and rewrites hosts to the serving domain", () => {

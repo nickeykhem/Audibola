@@ -21,6 +21,7 @@
 //   info hash IS the magnet) cache 24 h.
 import { TTLCache, pLimit } from "./cache";
 import { fetchHtml } from "./transport";
+import { magnetFromInfohash } from "./torbox";
 
 const listCache = new TTLCache(10 * 60 * 1000, 200);
 const detailCache = new TTLCache(24 * 60 * 60 * 1000, 1000);
@@ -99,16 +100,31 @@ function sizeToBytes(numStr, unit) {
 }
 
 // Real listing rows only: <div class="postTitle"><h2><a href="/abss/…" …>T</a>
+// Rows carry what the list page ALSO shows — the post's first image (the real
+// ABB cover hotlink) and an inline "File Size: X GB" when present — so
+// Discover can render fully from ONE list request and defer book pages.
 export function parseAbbList(html, domain) {
   const out = [];
   const seen = new Set();
   const rowRe = /<div class="postTitle">\s*<h2>\s*<a[^>]+href="(\/(?:abss|audio-books)\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  const matches = [];
   let m;
-  while ((m = rowRe.exec(html)) !== null) {
-    const title = clean(m[2]);
-    if (!title || seen.has(m[1])) continue;
-    seen.add(m[1]);
-    out.push({ title, detailUrl: `https://${domain}${m[1]}` });
+  while ((m = rowRe.exec(html)) !== null) matches.push(m);
+  for (let i = 0; i < matches.length; i++) {
+    const mm = matches[i];
+    const title = clean(mm[2]);
+    if (!title || seen.has(mm[1])) continue;
+    seen.add(mm[1]);
+    // Slice = this post's block (up to the next postTitle, capped).
+    const from = mm.index;
+    const to = i + 1 < matches.length ? matches[i + 1].index : Math.min(html.length, from + 12000);
+    const block = html.slice(from, to);
+    const img = block.match(/<img[^>]+src="(https?:[^"]+)"/i);
+    const poster = img && !/\/images\//.test(img[1]) ? img[1] : null;
+    let size = 0;
+    const sm = block.match(/file\s*size[^0-9]{0,40}([\d.,]+)\s*(B|KB|MB|GB|TB)s?\b/i);
+    if (sm) size = sizeToBytes(sm[1], sm[2]);
+    out.push({ title, detailUrl: `https://${domain}${mm[1]}`, poster, size });
   }
   return out;
 }
@@ -246,9 +262,11 @@ async function torrentsFromRows(rows) {
         name: p.title,
         infohash,
         magnet: buildMagnet(infohash, trackers, p.title),
-        size,
+        size: size || p.size || 0,
         seeders: 0,
         tracker: "AudiobookBay",
+        poster: p.poster || null,
+        detailUrl: p.detailUrl,
         format: format || null,
         bitrate: bitrate || null,
       };
@@ -302,30 +320,57 @@ export async function searchAudiobookBay(settings, query, page = 1) {
   return { items: done.items, failed: done.failed, domain: first.domain };
 }
 
-// Discover feed: newest uploads. The WordPress RSS feed (/feed) carries the
-// same LATEST ADDITIONS as the homepage at a fraction of the bytes, so it is
-// tried first; the homepage stays the fallback whenever the feed cannot
-// answer or stops parsing (site plugin changes etc.).
+// Discover feed: newest uploads, rendered from ONE request. The homepage HTML
+// carries title + real cover + inline size per post, so book pages are NOT
+// fetched here at all — an info hash is only needed when a book is OPENED
+// (hydrateAbbBook, called from engine.getStreams). The RSS feed (~15 KB,
+// title+link only) stays as fallback if the homepage can't answer.
 export async function latestAudiobookBay(settings, page = 1) {
   if (abbNetworkState().down) return { items: [], skipped: true };
-  const feedPath = page > 1 ? `/feed?paged=${page}` : "/feed";
+  const homePath = page > 1 ? `/page/${page}` : "/";
   let first = null;
   try {
-    first = await fetchListAcrossDomains(settings, feedPath, { parser: parseAbbFeed });
+    first = await fetchListAcrossDomains(settings, homePath);
   } catch (_) {
-    first = null; // the homepage attempt below still produces the real error
+    first = null; // feed fallback below decides the final error
   }
   if (!first) {
-    const homePath = page > 1 ? `/page/${page}` : "/";
+    const feedPath = page > 1 ? `/feed?paged=${page}` : "/feed";
     try {
-      first = await fetchListAcrossDomains(settings, homePath);
+      first = await fetchListAcrossDomains(settings, feedPath, { parser: parseAbbFeed });
     } catch (err) {
       markDown(err.message);
       throw Object.assign(new Error(`AudiobookBay unreachable: ${err.message}`), { abbChainFailed: true });
     }
   }
-  const done = await torrentsFromRows(first.rows);
-  return { items: done.items, failed: done.failed, domain: first.domain };
+  const items = first.rows.slice(0, 15).map((p) => ({
+    name: p.title,
+    infohash: null, // lazy: filled by hydrateAbbBook at open time
+    magnet: null,
+    size: p.size || 0,
+    seeders: 0,
+    tracker: "AudiobookBay",
+    poster: p.poster || null,
+    detailUrl: p.detailUrl,
+    format: null,
+    bitrate: null,
+  }));
+  return { items, failed: 0, domain: first.domain };
+}
+
+// Lazy book-page fetch: turn a list row's detailUrl into the playable bits
+// (info hash, magnet, size/format/bitrate). 24 h cached, paced, chain-safe.
+export async function hydrateAbbBook(detailUrl) {
+  const html = await cachedDetail(detailUrl);
+  const { infohash, trackers, size, format, bitrate } = parseAbbDetail(html);
+  if (!infohash) throw new Error("That AudiobookBay page no longer shows a torrent.");
+  return {
+    infohash,
+    magnet: buildMagnet(infohash, trackers, null) || magnetFromInfohash(infohash, null),
+    size: size || 0,
+    format: format || null,
+    bitrate: bitrate || null,
+  };
 }
 
 // quality score for ranking (same weights as the server)
