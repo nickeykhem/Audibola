@@ -181,9 +181,10 @@ describe("engine with ABB blocked (no Archive.org substitution)", () => {
     await expect(engine.search("anything", 1)).rejects.toThrow(/timed out/);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(14000);
     // second search: breaker already tripped → resolves/rejects without re-hanging on ABB
-    const callsAfterFirst = f.mock.calls.length;
+    const abbCalls = (calls) => calls.filter((c) => String(c[0]).includes("audiobookbay")).length;
+    const callsAfterFirst = abbCalls(f.mock.calls);
     await expect(engine.search("anything else", 1)).rejects.toThrow(/ABB skipped/);
-    expect(f.mock.calls.length).toBe(callsAfterFirst);
+    expect(abbCalls(f.mock.calls)).toBe(callsAfterFirst); // PirateBay may fetch; ABB must not
   }, 30000);
 
   test("arv: ids from earlier library saves still stream (decode kept alive)", async () => {

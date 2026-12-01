@@ -48,7 +48,7 @@ describe("Goodreads shelf widget parser", () => {
     expect(b.author).toBe("J.D. Lasica");
     // Book id comes from the cover path, cover upscaled from the 50px thumb.
     expect(b.grBookId).toBe("40124754");
-    expect(b.poster).toContain("40124754._SX240_.jpg");
+    expect(b.poster).toContain("40124754._SX600_.jpg");
     expect(b.stars).toBeNull(); // all-inactive star row reads as "no rating"
   });
 

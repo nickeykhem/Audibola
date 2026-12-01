@@ -8,6 +8,7 @@
 // see itemid.js "arv:" — but is no longer searched or browsed.)
 import { searchAudiobookBay, latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS, hydrateAbbBook } from "./abb";
 import { latestFromGoodreads } from "./goodreads";
+import { searchPirateBay } from "./piratebay";
 import { parseImportLink } from "./linkimport";
 import { expandArchiveItem } from "./archiveorg";
 import { enrichWithin, details as fetchDetails, parseNameParts } from "./covers";
@@ -47,7 +48,7 @@ function shapeResult(r) {
     size: r.size || 0,
     sizeText: formatBytes(r.size) || null,
     cached: !!r.cached,
-    source: r.archiveId ? "Archive.org" : "AudiobookBay",
+    source: r.archiveId ? "Archive.org" : r.tracker === "PirateBay" ? "PirateBay" : "AudiobookBay",
   };
 }
 
@@ -95,6 +96,18 @@ export async function search(query, page = 1) {
   const warnings = [];
   let abbItems = [];
   let abbFailed = false;
+  // PirateBay runs in parallel on its own host: an ABB cooldown no longer
+  // means "no torrents today", and vice versa.
+  const tpbPromise = searchPirateBay(query).then(
+    (items) => ({ items, failed: false }),
+    (err) => {
+      warnings.push(err?.message || "PirateBay failed.");
+      return { items: [], failed: true };
+    }
+  );
+  // PirateBay is a bonus source: a hanging socket must never hold the whole
+  // search hostage, so race it against a wall-clock cap started NOW.
+  const tpbCap = new Promise((resolve) => setTimeout(() => resolve({ capped: true }), 5000));
   try {
     const res = await abbRaced(searchAudiobookBay(settings, query, page), ABB_TIMEOUT_MSG);
     abbItems = res.items || [];
@@ -112,11 +125,25 @@ export async function search(query, page = 1) {
     warnings.push(err?.message || "AudiobookBay failed.");
   }
 
-  if (!abbItems.length) {
-    if (abbFailed) throw new Error(warnings.join(" "));
-    return { results: [], warnings }; // genuinely no match
+  // Never let PirateBay hold the whole search hostage: whoever wins the race
+  // above decides; a cap result just means "proceed without it".
+  const tpb = await Promise.race([tpbPromise, tpbCap]);
+  if (tpb.capped) {
+    tpb.failed = true; // "gave up" is not "no results" — honest error cards matter
+    tpbPromise.then((r) => { if (r.failed) warnings.push("PirateBay timed out."); }); // late note only
+    tpb.items = [];
   }
-  const results = await finalize(abbItems, settings);
+  const seen = new Set(abbItems.map((i) => i.infohash));
+  const extra = tpb.items.filter((i) => !seen.has(i.infohash));
+  const merged = [...abbItems, ...extra];
+
+  if (!merged.length) {
+    // One source answering "nothing" beats throwing when the other is down;
+    // only a double failure is an error worth the error card.
+    if (abbFailed && tpb.failed) throw new Error(warnings.join(" "));
+    return { results: [], warnings };
+  }
+  const results = await finalize(merged, settings);
   return { results, warnings };
 }
 

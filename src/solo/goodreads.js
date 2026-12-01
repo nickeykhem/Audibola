@@ -118,7 +118,7 @@ export function parseGoodreadsWidget(text) {
     const author = authorM ? stripTags(authorM[1]).replace(/^\s*by\s+/i, "") : "";
     const coverM = block.match(/<img[^>]+src="([^"]+gr-assets[^"]+)"/);
     const poster = coverM
-      ? decodeEntities(coverM[1]).replace(/_SX\d+_/g, "_SX240_")
+      ? decodeEntities(coverM[1]).replace(/_SX\d+_/g, "_SX600_")
       : null;
     // The book id lives in the cover path: …/books/<ts>l/<bookId>._SX50_.jpg
     const idM = poster && poster.match(/\/(\d+)(?:\._|\.jpg)/);
