@@ -36,7 +36,13 @@ let cache = emptyCache();
 // The picked source is module state too, so coming back from a book keeps it.
 const emptyFeed = () => ({ items: [], page: 0, ts: 0, err: null });
 const feedCaches = { abb: emptyFeed(), gr: emptyFeed() };
-let feedSrcSel = "abb";
+// null = nobody picked yet; once settings load, a configured Goodreads
+// shelf wins the default slot (ABB is the block-prone index — its failures
+// should show covers, not an error card). grConfigured lives at module
+// level so loadFeed (a stable useCallback) can see it without stale closures.
+let feedSrcSel = null;
+let grConfigured = false;
+const currentSrc = () => feedSrcSel || (grConfigured ? "gr" : "abb");
 const FEED_TTL = 10 * 60 * 1000;
 
 const RECENT_MAX = 8;
@@ -57,11 +63,11 @@ export default function SearchScreen({ nav, params = {} }) {
   const [seriesNext, setSeriesNext] = useState([]); // [{ series, book, owned }] for "Continue the series"
   const [news, setNews] = useState([]); // [{ series, book }] for "New in your series"
   const [because, setBecause] = useState(null); // { because, books } for "Because you listened to…"
-  const [feed, setFeed] = useState(feedCaches[feedSrcSel].items);
+  const [feed, setFeed] = useState(() => feedCaches[currentSrc()].items);
   const [feedBusy, setFeedBusy] = useState(false);
-  const [feedErr, setFeedErr] = useState(feedCaches[feedSrcSel].err);
-  const [feedPage, setFeedPage] = useState(feedCaches[feedSrcSel].page);
-  const [feedSrc, setFeedSrc] = useState(feedSrcSel);
+  const [feedErr, setFeedErr] = useState(() => feedCaches[currentSrc()].err);
+  const [feedPage, setFeedPage] = useState(() => feedCaches[currentSrc()].page);
+  const [feedSrc, setFeedSrc] = useState(() => currentSrc());
   const [grOn, setGrOn] = useState(false); // Goodreads configured? (Settings → applies on app restart)
   // "Paste a link" import: browse the site in a browser, bring the book back.
   const [linkText, setLinkText] = useState("");
@@ -134,6 +140,13 @@ export default function SearchScreen({ nav, params = {} }) {
       setFeedPage(page);
     } catch (e) {
       const msg = (e && e.message) || "Couldn't load the latest books.";
+      // A dead end is worse than a detour: with ABB silent (blocked, timed
+      // out) and a shelf configured, show the user's own books — Discover
+      // still works while the torrent index cools down.
+      if (src === "abb" && grConfigured) {
+        switchFeed("gr");
+        return;
+      }
       setFeedErr(msg);
       if (!append) feedCaches[src] = { ...feedCaches[src], err: msg };
     } finally {
@@ -142,14 +155,26 @@ export default function SearchScreen({ nav, params = {} }) {
   }, []);
 
   useEffect(() => {
-    getSoloSettings()
-      .then((s) => setGrOn(!!(s && s.grUser)))
-      .catch(() => {});
-    if (!feedCaches[feedSrcSel].items.length || Date.now() - feedCaches[feedSrcSel].ts > FEED_TTL) loadFeed(1);
+    let alive = true;
+    (async () => {
+      try {
+        const s = await getSoloSettings();
+        if (!alive) return;
+        grConfigured = !!(s && s.grUser);
+        setGrOn(grConfigured);
+      } catch (_) {}
+      if (!alive) return;
+      const src = (feedSrcSel = currentSrc());
+      setFeedSrc(src);
+      if (!feedCaches[src].items.length || Date.now() - feedCaches[src].ts > FEED_TTL) loadFeed(1, false, src);
+    })();
+    return () => { alive = false; };
   }, [loadFeed]);
 
   function switchFeed(src) {
-    if (src === feedSrc) return;
+    // Compares module state, not render state: loadFeed's error fallback
+    // calls this from a stable useCallback closure that never re-renders.
+    if (src === feedSrcSel) return;
     setFeedSrc(src);
     feedSrcSel = src;
     const c = feedCaches[src];

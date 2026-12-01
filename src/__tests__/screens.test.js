@@ -996,3 +996,19 @@ test("discover: without a Goodreads user number the shelf toggle stays hidden", 
   await screen.findByText(/LATEST ADDITIONS|Latest additions|Search audiobooks/);
   expect(screen.queryByText("Goodreads shelf")).toBeNull();
 });
+
+test("discover: when ABB fails with the shelf configured, covers appear instead of an error card", async () => {
+  await AsyncStorage.setItem("bustaudio_solo_gr_user", "7");
+  api.latest.mockRejectedValueOnce(new Error("AudiobookBay is not answering."));
+  api.shelf.mockResolvedValueOnce([
+    { id: "gr:9", source: "Goodreads", title: "Relic", author: "A", poster: null, cached: null, search: "Relic A" },
+  ]);
+  await render(<SearchScreen nav={nav} />);
+  const clear = screen.queryByLabelText("Clear search"); // results kept from an earlier test
+  if (clear) await fireEvent.press(clear);
+  // Fell back to the shelf — from its fresh cache if loaded before, hence
+  // accepting either fixture title — and never shows the error card.
+  expect(await screen.findByText(/^(Dune|Relic)$/)).toBeTruthy();
+  expect(screen.queryByText(/Couldn.t reach/)).toBeNull(); // no error card dead end
+  expect(screen.getByText("From your shelf")).toBeTruthy(); // chips tell which feed is on
+});
