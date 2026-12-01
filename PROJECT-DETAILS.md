@@ -130,3 +130,13 @@ lives at `~/audiobook-lab/BusTAudioBooks-App`.
   ~3 days) is exactly why the paste flow exists — browse in Chrome, import one link.
 - Next candidates (not started): release feed / in-app update check for solo,
   search-result source badges, Windows (desktop/) build of the solo engine.
+
+## Launcher icon (v4.2.0)
+Generated at build-time by `/Users/nickey/.hermes/cache/audibola_icon2.py` (PIL, 1080-design
+space supersampled 4x): fuchsia→violet→amber orb, dark equalizer bars, cream play badge,
+headphone band with side cups on #15101c. Emitted as PNG bytes inside the existing .webp
+filenames across all mipmap densities (legacy + round + adaptive foreground 0.60 scale so
+everything survives the 66dp safe circle) and drawable-*/splashscreen_logo.png. Adaptive
+XML (mipmap-anydpi-v26) unchanged — background stays @color/iconBackground. Vision-QA'd
+(tile + circle/square mask mocks) before shipping. To restyle: edit the script, rerun,
+gradle assembleRelease.
