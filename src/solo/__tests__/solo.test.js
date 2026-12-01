@@ -77,6 +77,8 @@ describe("engine.search end-to-end with mocked network", () => {
     global.fetch = jest.fn(async (url) => {
       const u = String(url);
       if (u.includes("apibay.org")) return { ok: true, status: 200, text: async () => tpbJson };
+      if (u.includes("audiobookbay.lu") && u.includes("?s=")) return { ok: true, status: 200, text: async () => listHtml };
+      if (u.includes("audiobookbay") && u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
       if (u.includes("checkcached")) return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
       return { ok: false, status: 599, json: async () => ({}), text: async () => "" };
     });
@@ -84,8 +86,10 @@ describe("engine.search end-to-end with mocked network", () => {
     const engine = require("../engine");
     const j = await engine.search("great expectations", 1);
     expect(Array.isArray(j.results)).toBe(true);
-    expect(j.results.length).toBe(2); // the fixture's two well-formed rows
-    expect(j.results.every((r) => r.source === "PirateBay")).toBe(true);
+    expect(j.results.length).toBeGreaterThanOrEqual(2); // two well-formed TPB rows minimum
+    // PirateBay first-class; ABB rows ride along when the site answers
+    expect(j.results.some((r) => r.source === "PirateBay")).toBe(true);
+    expect(j.results.some((r) => r.source === "AudiobookBay")).toBe(true);
     const r = j.results[0];
     expect(r.id.startsWith("tbab:")).toBe(true);
     expect(r.type).toBe("audiobook");
@@ -159,13 +163,25 @@ describe("engine with ABB blocked (no Archive.org substitution)", () => {
     return global.fetch;
   }
 
-  test("search never touches AudiobookBay; rejection is a PirateBay story", async () => {
-    const f = mockFetch({ abbDown: true }); // apibay falls to the 599 stub → fails
+  test("with ABB down, search resolves on PirateBay alone — ABB degrades to a warning", async () => {
+    const f = mockFetch({ abbDown: true });
+    f.mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes("audiobookbay")) throw new TypeError("Network request failed");
+      if (u.includes("apibay.org")) return { ok: true, status: 200, text: async () => tpbJson };
+      if (u.includes("checkcached")) return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+      return { ok: false, status: 599, json: async () => ({}), text: async () => "" };
+    });
     const engine = require("../engine");
-    await expect(engine.search("sherlock holmes", 1)).rejects.toThrow(/PirateBay|unexpected|didn't answer/);
-    const urls = f.mock.calls.map(([u]) => String(u));
-    expect(urls.every((u) => !u.includes("audiobookbay"))).toBe(true); // ABB fully out of search
-    expect(urls.every((u) => !u.includes("advancedsearch"))).toBe(true); // and no archive filler
+    const j = await engine.search("sherlock holmes", 1);
+    expect(j.results.every((r) => r.source === "PirateBay")).toBe(true);
+    expect(j.warnings.join(" ")).toMatch(/audiobookbay/i);
+  });
+
+  test("only a DOUBLE failure (TPB and ABB) surfaces the error card", async () => {
+    mockFetch({ abbDown: true }); // both hosts hit the 599/down stubs
+    const engine = require("../engine");
+    await expect(engine.search("sherlock holmes", 1)).rejects.toThrow(/PirateBay[\s\S]*AudiobookBay|AudiobookBay[\s\S]*PirateBay|didn't answer/);
   });
 
   test("latest() rejects with an AudiobookBay explanation when ABB is down", async () => {
@@ -223,16 +239,61 @@ describe("source ranking + Discover browse contract", () => {
     expect(j.results.some((r) => !r.cached)).toBe(true);
   });
 
-  test("search returns PirateBay rows; AudiobookBay is never contacted for search", async () => {
+  test("search merges both sources when both answer", async () => {
     jest.doMock("../settings", () => ({
       getSettings: async () => ({ apiKey: "test-key", abbDomain: "audiobookbay.lu", instantOnly: false }),
     }));
     mockNetwork();
     const engine = require("../engine");
     const j = await engine.search("sherlock holmes", 1);
+    expect(j.results.some((r) => r.source === "PirateBay")).toBe(true);
+    expect(j.results.some((r) => r.source === "AudiobookBay")).toBe(true);
+  });
+
+  test("fresh indie release: TPB empty, ABB has it → results still appear (Royal Gambit case)", async () => {
+    jest.doMock("../settings", () => ({
+      getSettings: async () => ({ apiKey: "test-key", abbDomain: "audiobookbay.lu", instantOnly: false }),
+    }));
+    mockNetwork();
+    global.fetch = jest.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("apibay.org")) return { ok: true, status: 200, text: async () => '[{"id":"0","name":"No results","info_hash":"0000000000000000000000000000000000000000","seeders":"0","leechers":"0","size":"0"}]' };
+      if (u.includes("audiobookbay") && u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
+      if (u.includes("audiobookbay")) return { ok: true, status: 200, text: async () => listHtml };
+      if (u.includes("checkcached")) return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+      return { ok: false, status: 599, json: async () => ({}), text: async () => "" };
+    });
+    const engine = require("../engine");
+    const j = await engine.search("royal gambit", 1);
     expect(j.results.length).toBeGreaterThan(0);
-    expect(j.results.every((r) => r.source === "PirateBay")).toBe(true);
-    expect(global.fetch.mock.calls.every(([u]) => !String(u).includes("audiobookbay"))).toBe(true);
+    expect(j.results.every((r) => r.source === "AudiobookBay")).toBe(true);
+  });
+
+  test("partial paint: PirateBay results reach onUpdate before an answering ABB lands", async () => {
+    jest.doMock("../settings", () => ({
+      getSettings: async () => ({ apiKey: "test-key", abbDomain: "audiobookbay.lu", instantOnly: false }),
+    }));
+    mockNetwork();
+    global.fetch = jest.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("apibay.org")) return { ok: true, status: 200, text: async () => tpbJson };
+      if (u.includes("audiobookbay")) {
+        await new Promise((r) => setTimeout(r, 800)); // ABB answers slowly, but in time
+        return u.includes("/abss/")
+          ? { ok: true, status: 200, text: async () => detailHtml }
+          : { ok: true, status: 200, text: async () => listHtml };
+      }
+      if (u.includes("checkcached")) return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+      return { ok: false, status: 599, json: async () => ({}), text: async () => "" };
+    });
+    const engine = require("../engine");
+    const t0 = Date.now();
+    const partials = [];
+    const j = await engine.search("sherlock holmes", 1, (p) => { partials.push({ t: Date.now() - t0, p }); });
+    expect(partials.length).toBe(1);
+    expect(partials[0].p.partial).toBe(true);
+    expect(partials[0].t).toBeLessThan(600); // strictly before ABB's 800 ms answer
+    expect(j.results.some((r) => r.source === "AudiobookBay")).toBe(true); // merged final
   });
 
   test("domain chain still falls through for BROWSING (.lu blocked → .is)", async () => {

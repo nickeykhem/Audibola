@@ -333,7 +333,7 @@ test("an author on a book page searches for their other books", async () => {
   api.search.mockResolvedValueOnce([{ id: "y", title: "Children of Dune", author: "Frank Herbert" }]);
   await render(<SearchScreen nav={{ ...nav, depth: 2 }} params={{ query: "Frank Herbert" }} />);
   expect(await screen.findByText("Children of Dune")).toBeTruthy();
-  expect(api.search).toHaveBeenLastCalledWith("Frank Herbert", 1);
+  expect(api.search).toHaveBeenLastCalledWith("Frank Herbert", 1, expect.any(Function));
   expect(screen.getByText("Back")).toBeTruthy();
 });
 
@@ -728,7 +728,7 @@ test("finishing a series book suggests the next one, on the player and on Home",
   if (clear) await fireEvent.press(clear);
   expect(await screen.findByText("Continue the series")).toBeTruthy();
   await fireEvent.press(screen.getByLabelText("Next in Dungeon Crawler Carl: book 2, Carl's Doomsday Scenario"));
-  await waitFor(() => expect(api.search).toHaveBeenCalledWith("Carl's Doomsday Scenario", 1));
+  await waitFor(() => expect(api.search).toHaveBeenCalledWith("Carl's Doomsday Scenario", 1, expect.any(Function)));
   api.getSeries.mockResolvedValue(null);
 });
 
@@ -803,7 +803,7 @@ test("home suggests new books in your series and books like your last one", asyn
   expect(screen.getByText("Coming 1 Jan 2099")).toBeTruthy();
   expect(await screen.findByText("Because you listened to Dungeon Crawler Carl")).toBeTruthy();
   await fireEvent.press(screen.getByLabelText("The Primal Hunter by Zogarth. Search for it"));
-  await waitFor(() => expect(api.search).toHaveBeenCalledWith("The Primal Hunter", 1));
+  await waitFor(() => expect(api.search).toHaveBeenCalledWith("The Primal Hunter", 1, expect.any(Function)));
   api.getSeries.mockResolvedValue(null);
   api.getSimilar.mockResolvedValue(null);
 });
@@ -983,7 +983,7 @@ test("discover: Goodreads shelf is a second source; tiles render and a tap runs 
   // No torrent was touched: Goodreads rows are a wish list; the tap searches ABB.
   api.search.mockResolvedValueOnce([]);
   await fireEvent.press(screen.getByText("Dune"));
-  await waitFor(() => expect(api.search).toHaveBeenCalledWith("Dune Frank", 1));
+  await waitFor(() => expect(api.search).toHaveBeenCalledWith("Dune Frank", 1, expect.any(Function)));
   // Hand the module-level source pick back so later tests see the default.
   await fireEvent.press(screen.getByLabelText("Clear search"));
   await fireEvent.press(screen.getByText("Latest from ABB"));

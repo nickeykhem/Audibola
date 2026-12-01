@@ -5,11 +5,11 @@ import { getTorboxKey } from "./solo/settings";
 import * as solo from "./solo/engine";
 
 // search(query, page) → [{ id, type, title, author, poster, format, bitrate, size, sizeText, cached }]
-export async function search(query, page = 1) {
+export async function search(query, page = 1, onUpdate = null) {
   const q = String(query || "").trim();
   if (!q) return [];
   try {
-    const j = await solo.search(q, page);
+    const j = await solo.search(q, page, onUpdate);
     return (j && j.results) || [];
   } catch (e) {
     // Preserve the old contract: throw readable messages the UI can surface.

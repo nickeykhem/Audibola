@@ -209,7 +209,13 @@ export default function SearchScreen({ nav, params = {} }) {
     setError(null);
     setSearched(true);
     try {
-      const results = await search(query, 1);
+      // Progressive paint: PirateBay rows show the moment they land; ABB (if
+      // it answers at all) merges in below the fold a few seconds later.
+      const results = await search(query, 1, (partial) => {
+        if (request !== requestGeneration.current) return;
+        setItems(partial.results);
+        setBusy(false);
+      });
       if (request !== requestGeneration.current) return;
       cache = { q: query, items: results, searched: true, page: 1, noMore: results.length === 0 };
       setItems(results);

@@ -6,7 +6,7 @@
 // that plainly instead of substituting another catalogue. (Archive.org
 // remains decodeable for books saved to the library in earlier versions —
 // see itemid.js "arv:" — but is no longer searched or browsed.)
-import { latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS, hydrateAbbBook } from "./abb";
+import { searchAudiobookBay, latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS, hydrateAbbBook } from "./abb";
 import { latestFromGoodreads } from "./goodreads";
 import { searchPirateBay } from "./piratebay";
 import { parseImportLink } from "./linkimport";
@@ -88,25 +88,63 @@ async function finalize(items, settings, { browse = false } = {}) {
   return enriched.map(shapeResult);
 }
 
-// /app/search equivalent → { results: [...], warnings: [...] }
-// PirateBay IS the search source now: AudiobookBay was removed from search
-// entirely — its anti-scraper cooldown caged the phone for days on end.
-// Browsing (latest) and pasted ABB links still speak ABB; search never does.
+// /app/search equivalent → { results, warnings }
+// PirateBay answers first, every time — but it no longer carries fresh indie
+// audiobook releases (the ones ABB was built for), so ABB rides along
+// OPPORTUNISTICALLY: it may hang, cooldown, or cage for days, so it may
+// never gate the search. When `onUpdate` is given, PirateBay results are
+// delivered as soon as they're ready (partial paint) and ABB merges in
+// within a hard 8 s window — or is skipped in silence.
 // `page` is accepted for call-site compatibility; apibay returns one page.
-export async function search(query, page = 1) {
+export async function search(query, page = 1, onUpdate = null) {
   const settings = await getSettings();
   const warnings = [];
-  let items;
+  const abbPromise = searchAudiobookBay(settings, query, page).then(
+    (res) => (res && res.skipped
+      ? { items: [], failed: true, note: res.skipped }
+      : { items: (res && res.items) || [], failed: false }),
+    (err) => ({ items: [], failed: true, note: err?.message || "AudiobookBay failed." })
+  );
+  let tpbItems = [];
+  let tpbFailed = false;
   try {
-    items = await searchPirateBay(query);
+    tpbItems = await searchPirateBay(query);
   } catch (err) {
-    const msg = String(err?.message || "");
+    tpbFailed = true;
     // Users see this verbatim on the error card — always name the source,
     // never leak a bare "HTTP 599 for https://…" transport line.
-    throw new Error(/piratebay/i.test(msg) ? msg : "PirateBay didn't answer: " + (msg || "network error") + ".");
+    const msg = String(err?.message || "");
+    warnings.push(/piratebay/i.test(msg) ? msg : "PirateBay didn't answer: " + (msg || "network error") + ".");
   }
-  if (!items.length) return { results: [], warnings };
-  const results = await finalize(items, settings);
+  if (onUpdate && tpbItems.length) {
+    try {
+      onUpdate({ results: await finalize(tpbItems, settings), warnings: [...warnings], partial: true });
+    } catch (e) {
+      /* a failed partial paint must never sink the real result */
+    }
+  }
+  // ABB gets one hard 8 s window. Missing it trips the existing 60 s breaker,
+  // so a dead ABB costs the NEXT searches nothing at all.
+  const abb = await Promise.race([abbPromise, new Promise((r) => setTimeout(() => r({ capped: true }), 8000))]);
+  let abbItems = [];
+  let abbFailed = true;
+  if (abb.capped) {
+    noteAbbBlocked(ABB_TIMEOUT_MSG, ABB_TIMEOUT_TTL_MS);
+    warnings.push(ABB_TIMEOUT_MSG);
+  } else {
+    abbItems = abb.items;
+    abbFailed = abb.failed;
+    if (abbFailed && abb.note) warnings.push(abb.note);
+  }
+  const seen = new Set(tpbItems.map((i) => i.infohash));
+  const merged = [...tpbItems, ...abbItems.filter((i) => !seen.has(i.infohash))];
+  if (!merged.length) {
+    // One source answering "nothing" beats throwing; only a double failure
+    // is an error worth the error card.
+    if (tpbFailed && abbFailed) throw new Error(warnings.filter(Boolean).join(" "));
+    return { results: [], warnings };
+  }
+  const results = await finalize(merged, settings);
   return { results, warnings };
 }
 
