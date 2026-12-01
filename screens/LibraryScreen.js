@@ -504,8 +504,10 @@ const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: theme.bg, paddingHorizontal: 16 },
   brand: { color: theme.text, fontSize: 22, fontWeight: "800", marginBottom: 10 },
   headRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between" },
-  views: { flexGrow: 0, marginBottom: 8 },
-  viewOptions: { gap: 8, paddingVertical: 2 },
+  // marginBottom gives the pills' rounded bottom edge room: a flexGrow:0
+  // ScrollView clips flush, which visually cropped the chip bottoms.
+  views: { flexGrow: 0, marginBottom: 16 },
+  viewOptions: { gap: 8, paddingVertical: 6 },
   viewChip: { minHeight: 48, justifyContent: "center", paddingHorizontal: 14, borderRadius: 24, backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border },
   viewChipActive: { borderColor: theme.accent, backgroundColor: theme.accent2 },
   viewText: { color: theme.sub, fontWeight: "600" },
