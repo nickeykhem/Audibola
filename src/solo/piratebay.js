@@ -10,7 +10,7 @@
 import { fetchHtml } from "./transport";
 import { TTLCache } from "./cache";
 
-const TPB_TIMEOUT_MS = 9000;
+const TPB_TIMEOUT_MS = 12000;
 const MAX_ROWS = 12;
 const tpbCache = new TTLCache(5 * 60 * 1000);
 

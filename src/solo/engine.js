@@ -106,8 +106,10 @@ export async function search(query, page = 1) {
     }
   );
   // PirateBay is a bonus source: a hanging socket must never hold the whole
-  // search hostage, so race it against a wall-clock cap started NOW.
-  const tpbCap = new Promise((resolve) => setTimeout(() => resolve({ capped: true }), 5000));
+  // search hostage, so race it against a wall-clock cap started NOW. Sized
+  // for slow mobile networks (CGNAT handshakes eat 6-8 s here on their own)
+  // — ABB's 15 s window still decides the search's worst case.
+  const tpbCap = new Promise((resolve) => setTimeout(() => resolve({ capped: true }), 10000));
   try {
     const res = await abbRaced(searchAudiobookBay(settings, query, page), ABB_TIMEOUT_MSG);
     abbItems = res.items || [];
