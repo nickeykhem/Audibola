@@ -473,7 +473,7 @@ export default function SettingsScreen({ nav }) {
             onEndEditing={() => updateSolo({ grUser: solo.grUser })}
             accessibilityLabel="Goodreads user number"
           />
-          <Text style={styles.cardNote}>Optional. Adds your Goodreads shelf as a second Discover feed — no key, no login. Your number is in your profile link: goodreads.com/user/show/&lt;number&gt;-name.</Text>
+          <Text style={styles.cardNote}>Shows your Goodreads shelf instead of ABB's latest listings — no key, no login. Type “off” to switch back to ABB. Your number is in your profile link: goodreads.com/user/show/&lt;number&gt;-name.</Text>
           <Text style={styles.cardLabel}>Goodreads shelf</Text>
           <TextInput
             style={styles.soloInput}

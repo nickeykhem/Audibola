@@ -359,7 +359,7 @@ test("discover shows no continue-listening hero (removed from Discover per user)
   await render(<SearchScreen nav={nav} />);
   const clear = screen.queryByLabelText("Clear search"); // results kept from an earlier test
   if (clear) await fireEvent.press(clear);
-  expect(await screen.findByText(/LATEST ADDITIONS|Latest additions|Search audiobooks/)).toBeTruthy();
+  expect(await screen.findByText(/LATEST ADDITIONS|Latest additions|From your shelf|Search audiobooks/)).toBeTruthy();
   expect(screen.queryByText("CONTINUE LISTENING")).toBeNull();
   expect(screen.queryByText("NOW PLAYING")).toBeNull();
   expect(screen.queryByText("Also listening to")).toBeNull();
@@ -968,6 +968,7 @@ test("the Download tab lists the TorBox queue with status chips; tap opens, long
 });
 
 test("discover: Goodreads shelf is a second source; tiles render and a tap runs an ABB search", async () => {
+  require("../../screens/SearchScreen").__resetFeedForTests();
   await AsyncStorage.setItem("bustaudio_solo_gr_user", "7");
   api.shelf.mockResolvedValueOnce([
     { id: "gr:123", source: "Goodreads", title: "Dune", author: "Frank Herbert", poster: null, cached: null, search: "Dune Frank" },
@@ -988,27 +989,39 @@ test("discover: Goodreads shelf is a second source; tiles render and a tap runs 
   await fireEvent.press(screen.getByText("Latest from ABB"));
 });
 
-test("discover: without a Goodreads user number the shelf toggle stays hidden", async () => {
-  await AsyncStorage.removeItem("bustaudio_solo_gr_user");
+test("discover: the Goodreads shelf is the default Discover feed (no setup)", async () => {
+  require("../../screens/SearchScreen").__resetFeedForTests(); // AsyncStorage clear → built-in default user
+  api.shelf.mockResolvedValueOnce([
+    { id: "gr:1", source: "Goodreads", title: "Default Shelf", author: "Me", poster: null, cached: null, search: "Default Shelf" },
+  ]);
   await render(<SearchScreen nav={nav} />);
-  const clear = screen.queryByLabelText("Clear search");
-  if (clear) await fireEvent.press(clear);
-  await screen.findByText(/LATEST ADDITIONS|Latest additions|Search audiobooks/);
-  expect(screen.queryByText("Goodreads shelf")).toBeNull();
+  expect(await screen.findByText("From your shelf")).toBeTruthy();
+  expect(await screen.findByText("Default Shelf")).toBeTruthy();
+  expect(api.shelf).toHaveBeenCalledTimes(1);
+  require("../../screens/SearchScreen").__resetFeedForTests();
+});
+
+test("discover: an explicitly blank Goodreads field in Settings opts out to ABB listings", async () => {
+  require("../../screens/SearchScreen").__resetFeedForTests();
+  await AsyncStorage.setItem("bustaudio_solo_gr_user", "off"); // explicit opt-out
+  await render(<SearchScreen nav={nav} />);
+  expect(await screen.findByText("Latest additions")).toBeTruthy();
+  expect(screen.queryByText("Goodreads shelf")).toBeNull(); // no toggle, no shelf
+  expect(api.shelf).not.toHaveBeenCalled();
 });
 
 test("discover: when ABB fails with the shelf configured, covers appear instead of an error card", async () => {
+  require("../../screens/SearchScreen").__resetFeedForTests();
   await AsyncStorage.setItem("bustaudio_solo_gr_user", "7");
-  api.latest.mockRejectedValueOnce(new Error("AudiobookBay is not answering."));
-  api.shelf.mockResolvedValueOnce([
+  api.latest.mockRejectedValue(new Error("AudiobookBay is not answering.")); // persistent: chip retries land here too
+  api.shelf.mockResolvedValue([
     { id: "gr:9", source: "Goodreads", title: "Relic", author: "A", poster: null, cached: null, search: "Relic A" },
   ]);
   await render(<SearchScreen nav={nav} />);
-  const clear = screen.queryByLabelText("Clear search"); // results kept from an earlier test
-  if (clear) await fireEvent.press(clear);
-  // Fell back to the shelf — from its fresh cache if loaded before, hence
-  // accepting either fixture title — and never shows the error card.
-  expect(await screen.findByText(/^(Dune|Relic)$/)).toBeTruthy();
-  expect(screen.queryByText(/Couldn.t reach/)).toBeNull(); // no error card dead end
-  expect(screen.getByText("From your shelf")).toBeTruthy(); // chips tell which feed is on
+  expect(await screen.findByText("Relic")).toBeTruthy(); // shelf default feed
+  // Deliberately switch to the broken ABB feed: it must bounce back to the shelf.
+  await fireEvent.press(screen.getByText("Latest from ABB"));
+  expect(await screen.findByText("Relic")).toBeTruthy(); // fell back, no dead end
+  expect(screen.queryByText(/Couldn.t reach/)).toBeNull();
+  expect(screen.getByText("From your shelf")).toBeTruthy();
 });

@@ -43,6 +43,7 @@ const feedCaches = { abb: emptyFeed(), gr: emptyFeed() };
 let feedSrcSel = null;
 let grConfigured = false;
 const currentSrc = () => feedSrcSel || (grConfigured ? "gr" : "abb");
+export const __resetFeedForTests = () => { feedSrcSel = null; feedCaches.abb = emptyFeed(); feedCaches.gr = emptyFeed(); };
 const FEED_TTL = 10 * 60 * 1000;
 
 const RECENT_MAX = 8;
@@ -164,7 +165,7 @@ export default function SearchScreen({ nav, params = {} }) {
         setGrOn(grConfigured);
       } catch (_) {}
       if (!alive) return;
-      const src = (feedSrcSel = currentSrc());
+      const src = (feedSrcSel = feedSrcSel === "gr" && !grConfigured ? "abb" : currentSrc());
       setFeedSrc(src);
       if (!feedCaches[src].items.length || Date.now() - feedCaches[src].ts > FEED_TTL) loadFeed(1, false, src);
     })();
