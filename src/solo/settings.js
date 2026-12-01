@@ -27,9 +27,10 @@ const GR_USER_KEY = "bustaudio_solo_gr_user";
 const GR_SHELF_KEY = "bustaudio_solo_gr_shelf";
 export const DEFAULT_GR_USER = "41427358"; // nickey-khemchandani; "" in Settings disables the shelf feed
 export async function saveGrUserId(value) {
-  // "" is a meaningful value: an explicitly blanked field disables the
-  // shelf feed. Only a never-set key (null) falls back to the default user.
-  await AsyncStorage.setItem(GR_USER_KEY, String(value || "").trim());
+  // An explicitly blanked field disables the shelf feed; stored as "off"
+  // because empty-string persistence varies across AsyncStorage backends.
+  // getSettings maps "off" back to "" so Settings shows the field as blank.
+  await AsyncStorage.setItem(GR_USER_KEY, String(value || "").trim() || "off");
 }
 export async function saveGrShelf(value) {
   const v = String(value || "").trim();
@@ -54,9 +55,10 @@ export async function getSettings() {
     // feed falls back to AudiobookBay's latest listings).
     // null = never configured → ship the owner's shelf. "off" (or blank)
     // disables the shelf feed → Discover falls back to ABB listings.
-    grUser: ["", "off"].includes(String(grUser == null ? DEFAULT_GR_USER : grUser).trim().toLowerCase())
-      ? ""
-      : String(grUser).trim(),
+    grUser: (() => {
+      const v = String(grUser == null ? DEFAULT_GR_USER : grUser).trim();
+      return v.toLowerCase() === "" || v.toLowerCase() === "off" ? "" : v;
+    })(),
     grShelf: grShelf || "to-read",
   };
 }

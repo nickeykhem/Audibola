@@ -88,3 +88,27 @@ describe("latestFromGoodreads", () => {
     expect(transport.fetchHtml).not.toHaveBeenCalled();
   });
 });
+
+describe("solo settings Goodreads defaults (regression: 'null' string bug on device)", () => {
+  // The device once read grUser: "null" because String(null) slipped through
+  // the never-configured branch. AsyncStorage is the shared jest mock.
+  const AsyncStorage = require("@react-native-async-storage/async-storage");
+  const { getSettings, saveGrUserId, DEFAULT_GR_USER } = require("../settings");
+
+  beforeEach(async () => { await AsyncStorage.clear(); });
+
+  it("never-configured ships the default user id", async () => {
+    expect((await getSettings()).grUser).toBe(DEFAULT_GR_USER);
+  });
+  it("explicit blank or off disables the shelf feed", async () => {
+    await saveGrUserId("off");
+    expect((await getSettings()).grUser).toBe("");
+    await saveGrUserId("");
+    // Android storage keeps ""; the mock keeps null — both must disable.
+    expect((await getSettings()).grUser).toBe("");
+  });
+  it("a real id is stored and returned trimmed", async () => {
+    await saveGrUserId("  9876543  ");
+    expect((await getSettings()).grUser).toBe("9876543");
+  });
+});
