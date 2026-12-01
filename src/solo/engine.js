@@ -6,7 +6,7 @@
 // that plainly instead of substituting another catalogue. (Archive.org
 // remains decodeable for books saved to the library in earlier versions —
 // see itemid.js "arv:" — but is no longer searched or browsed.)
-import { searchAudiobookBay, latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS, hydrateAbbBook } from "./abb";
+import { latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS, hydrateAbbBook } from "./abb";
 import { latestFromGoodreads } from "./goodreads";
 import { searchPirateBay } from "./piratebay";
 import { parseImportLink } from "./linkimport";
@@ -89,63 +89,24 @@ async function finalize(items, settings, { browse = false } = {}) {
 }
 
 // /app/search equivalent → { results: [...], warnings: [...] }
-// AudiobookBay IS the source. No Archive.org mixing: when ABB can't answer,
-// the UI shows the reason instead of unrelated free-book filler.
+// PirateBay IS the search source now: AudiobookBay was removed from search
+// entirely — its anti-scraper cooldown caged the phone for days on end.
+// Browsing (latest) and pasted ABB links still speak ABB; search never does.
+// `page` is accepted for call-site compatibility; apibay returns one page.
 export async function search(query, page = 1) {
   const settings = await getSettings();
   const warnings = [];
-  let abbItems = [];
-  let abbFailed = false;
-  // PirateBay runs in parallel on its own host: an ABB cooldown no longer
-  // means "no torrents today", and vice versa.
-  const tpbPromise = searchPirateBay(query).then(
-    (items) => ({ items, failed: false }),
-    (err) => {
-      warnings.push(err?.message || "PirateBay failed.");
-      return { items: [], failed: true };
-    }
-  );
-  // PirateBay is a bonus source: a hanging socket must never hold the whole
-  // search hostage, so race it against a wall-clock cap started NOW. Sized
-  // for slow mobile networks (CGNAT handshakes eat 6-8 s here on their own)
-  // — ABB's 15 s window still decides the search's worst case.
-  const tpbCap = new Promise((resolve) => setTimeout(() => resolve({ capped: true }), 10000));
+  let items;
   try {
-    const res = await abbRaced(searchAudiobookBay(settings, query, page), ABB_TIMEOUT_MSG);
-    abbItems = res.items || [];
-    if (res.timedOut) {
-      noteAbbBlocked(ABB_TIMEOUT_MSG, ABB_TIMEOUT_TTL_MS);
-      warnings.push(res.skipped);
-      abbFailed = true;
-    } else if (res.skipped) {
-      warnings.push(res.skipped);
-      abbFailed = true;
-    }
+    items = await searchPirateBay(query);
   } catch (err) {
-    abbFailed = true;
-    if (err?.abbChainFailed) noteAbbBlocked(err.message);
-    warnings.push(err?.message || "AudiobookBay failed.");
+    const msg = String(err?.message || "");
+    // Users see this verbatim on the error card — always name the source,
+    // never leak a bare "HTTP 599 for https://…" transport line.
+    throw new Error(/piratebay/i.test(msg) ? msg : "PirateBay didn't answer: " + (msg || "network error") + ".");
   }
-
-  // Never let PirateBay hold the whole search hostage: whoever wins the race
-  // above decides; a cap result just means "proceed without it".
-  const tpb = await Promise.race([tpbPromise, tpbCap]);
-  if (tpb.capped) {
-    tpb.failed = true; // "gave up" is not "no results" — honest error cards matter
-    tpbPromise.then((r) => { if (r.failed) warnings.push("PirateBay timed out."); }); // late note only
-    tpb.items = [];
-  }
-  const seen = new Set(abbItems.map((i) => i.infohash));
-  const extra = tpb.items.filter((i) => !seen.has(i.infohash));
-  const merged = [...abbItems, ...extra];
-
-  if (!merged.length) {
-    // One source answering "nothing" beats throwing when the other is down;
-    // only a double failure is an error worth the error card.
-    if (abbFailed && tpb.failed) throw new Error(warnings.join(" "));
-    return { results: [], warnings };
-  }
-  const results = await finalize(merged, settings);
+  if (!items.length) return { results: [], warnings };
+  const results = await finalize(items, settings);
   return { results, warnings };
 }
 

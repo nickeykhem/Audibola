@@ -12,6 +12,7 @@ jest.mock("../settings", () => ({
 }));
 
 const listHtml = fs.readFileSync(path.join(__dirname, "fixtures/abb-list.html"), "utf8");
+const tpbJson = fs.readFileSync(path.join(__dirname, "fixtures/apibay-wind.json"), "utf8");
 const detailHtml = fs.readFileSync(path.join(__dirname, "fixtures/abb-detail.html"), "utf8");
 
 describe("b64 + itemid (no-Buffer port)", () => {
@@ -75,8 +76,7 @@ describe("engine.search end-to-end with mocked network", () => {
     // Route every "page" fetch through the fixtures; metadata APIs fail fast.
     global.fetch = jest.fn(async (url) => {
       const u = String(url);
-      if (u.includes("audiobookbay.lu") && u.includes("?s=")) return { ok: true, status: 200, text: async () => listHtml };
-      if (u.includes("audiobookbay.lu/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
+      if (u.includes("apibay.org")) return { ok: true, status: 200, text: async () => tpbJson };
       if (u.includes("checkcached")) return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
       return { ok: false, status: 599, json: async () => ({}), text: async () => "" };
     });
@@ -84,7 +84,8 @@ describe("engine.search end-to-end with mocked network", () => {
     const engine = require("../engine");
     const j = await engine.search("great expectations", 1);
     expect(Array.isArray(j.results)).toBe(true);
-    expect(j.results.length).toBeGreaterThan(0);
+    expect(j.results.length).toBe(2); // the fixture's two well-formed rows
+    expect(j.results.every((r) => r.source === "PirateBay")).toBe(true);
     const r = j.results[0];
     expect(r.id.startsWith("tbab:")).toBe(true);
     expect(r.type).toBe("audiobook");
@@ -158,12 +159,13 @@ describe("engine with ABB blocked (no Archive.org substitution)", () => {
     return global.fetch;
   }
 
-  test("search rejects with an AudiobookBay explanation, never archive filler", async () => {
-    const f = mockFetch({ abbDown: true });
+  test("search never touches AudiobookBay; rejection is a PirateBay story", async () => {
+    const f = mockFetch({ abbDown: true }); // apibay falls to the 599 stub → fails
     const engine = require("../engine");
-    await expect(engine.search("sherlock holmes", 1)).rejects.toThrow(/AudiobookBay/);
-    // no Archive.org traffic at all — the source is gone from feeds
-    expect(f.mock.calls.every(([u]) => !String(u).includes("advancedsearch"))).toBe(true);
+    await expect(engine.search("sherlock holmes", 1)).rejects.toThrow(/PirateBay|unexpected|didn't answer/);
+    const urls = f.mock.calls.map(([u]) => String(u));
+    expect(urls.every((u) => !u.includes("audiobookbay"))).toBe(true); // ABB fully out of search
+    expect(urls.every((u) => !u.includes("advancedsearch"))).toBe(true); // and no archive filler
   });
 
   test("latest() rejects with an AudiobookBay explanation when ABB is down", async () => {
@@ -171,21 +173,6 @@ describe("engine with ABB blocked (no Archive.org substitution)", () => {
     const engine = require("../engine");
     await expect(engine.latest(1)).rejects.toThrow(/AudiobookBay/);
   });
-
-  test("a full ABB timeout trips the circuit breaker for later queries", async () => {
-    const f = mockFetch({ abbDown: true });
-    const engine = require("../engine");
-    // make every ABB fetch hang past the 15 s race window
-    f.mockImplementation(() => new Promise(() => {}));
-    const t0 = Date.now();
-    await expect(engine.search("anything", 1)).rejects.toThrow(/timed out/);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(14000);
-    // second search: breaker already tripped → resolves/rejects without re-hanging on ABB
-    const abbCalls = (calls) => calls.filter((c) => String(c[0]).includes("audiobookbay")).length;
-    const callsAfterFirst = abbCalls(f.mock.calls);
-    await expect(engine.search("anything else", 1)).rejects.toThrow(/ABB skipped/);
-    expect(abbCalls(f.mock.calls)).toBe(callsAfterFirst); // PirateBay may fetch; ABB must not
-  }, 30000);
 
   test("arv: ids from earlier library saves still stream (decode kept alive)", async () => {
     mockFetch({ abbDown: true });
@@ -214,6 +201,7 @@ describe("source ranking + Discover browse contract", () => {
       if (u.includes("audiobookbay.is") && !isWorks) throw new TypeError("Network request failed");
       if (u.includes("audiobookbay") && u.includes("/abss/")) return { ok: true, status: 200, text: async () => detailHtml };
       if (u.includes("audiobookbay")) return { ok: true, status: 200, text: async () => listHtml };
+      if (u.includes("apibay.org")) return { ok: true, status: 200, text: async () => tpbJson };
       if (u.includes("advancedsearch")) return { ok: true, status: 200, json: async () => arSearch };
       if (u.includes("/metadata/")) return { ok: true, status: 200, json: async () => arMeta };
       return { ok: false, status: 599, json: async () => ({}), text: async () => "" };
@@ -235,7 +223,7 @@ describe("source ranking + Discover browse contract", () => {
     expect(j.results.some((r) => !r.cached)).toBe(true);
   });
 
-  test("search with ABB healthy returns AudiobookBay only — no Archive.org mixing", async () => {
+  test("search returns PirateBay rows; AudiobookBay is never contacted for search", async () => {
     jest.doMock("../settings", () => ({
       getSettings: async () => ({ apiKey: "test-key", abbDomain: "audiobookbay.lu", instantOnly: false }),
     }));
@@ -243,16 +231,17 @@ describe("source ranking + Discover browse contract", () => {
     const engine = require("../engine");
     const j = await engine.search("sherlock holmes", 1);
     expect(j.results.length).toBeGreaterThan(0);
-    expect(j.results.every((r) => r.source === "AudiobookBay")).toBe(true);
+    expect(j.results.every((r) => r.source === "PirateBay")).toBe(true);
+    expect(global.fetch.mock.calls.every(([u]) => !String(u).includes("audiobookbay"))).toBe(true);
   });
 
-  test("domain chain falls through to audiobookbay.is when .lu is blocked", async () => {
+  test("domain chain still falls through for BROWSING (.lu blocked → .is)", async () => {
     jest.doMock("../settings", () => ({
       getSettings: async () => ({ apiKey: "test-key", abbDomain: "audiobookbay.lu", instantOnly: false }),
     }));
     mockNetwork({ luDown: true, isWorks: true });
     const engine = require("../engine");
-    const j = await engine.search("great expectations", 1);
+    const j = await engine.latest(1);
     expect(j.results.some((r) => r.source === "AudiobookBay")).toBe(true);
   });
 });

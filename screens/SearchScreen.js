@@ -429,7 +429,7 @@ export default function SearchScreen({ nav, params = {} }) {
             <View style={styles.warnDot} />
             <Text style={styles.noticeTitle}>Search didn’t go through</Text>
           </View>
-          <Text style={styles.noticeTxt}>AudiobookBay sometimes blocks app searches for a while. Find the book in Chrome and paste its link above instead.</Text>
+          <Text style={styles.noticeTxt}>PirateBay didn't answer — usually a slow mobile connection. Try again, or find the book in Chrome and paste its AudiobookBay link above: TorBox fetches that one directly.</Text>
           <Text style={styles.noticeErr} numberOfLines={2}>{error}</Text>
           <TouchableOpacity style={styles.accentBtn} onPress={() => run()} accessibilityRole="button">
             <Text style={styles.accentTxt}>Try again</Text>
@@ -646,7 +646,7 @@ export default function SearchScreen({ nav, params = {} }) {
                   style={{ width: cell }}
                   onPress={() => (feedSrc === "gr" ? run(b.search || b.title) : nav.navigate("book", { item: b }))}
                   accessibilityRole="button"
-                  accessibilityLabel={`${b.title}${b.author ? ` by ${b.author}` : ""}${b.cached ? ", instant" : ""}. ${feedSrc === "gr" ? "Searches AudiobookBay" : "Opens the book"}`}
+                  accessibilityLabel={`${b.title}${b.author ? ` by ${b.author}` : ""}${b.cached ? ", instant" : ""}. ${feedSrc === "gr" ? "Searches PirateBay" : "Opens the book"}`}
                 >
                   <View>
                     <CoverArt uri={b.poster} size={cell} radius={10} />
