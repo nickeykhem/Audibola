@@ -4,7 +4,7 @@ import Constants from "expo-constants";
 import * as Updates from "expo-updates";
 import { theme, ACCENTS, appliedAccent, storedAccent, saveAccent } from "../src/theme";
 import { getPrefix, clearPrefix } from "../src/config";
-import { getSettings as getSoloSettings, saveTorboxKey, saveAbbDomain, saveInstantOnly } from "../src/solo/settings";
+import { getSettings as getSoloSettings, saveTorboxKey, saveAbbDomain, saveInstantOnly, saveGrUserId, saveGrShelf } from "../src/solo/settings";
 import { accountBridge } from "../src/account";
 import { appVersion, health } from "../src/api";
 import { cmpVersion } from "../src/version";
@@ -28,7 +28,7 @@ export default function SettingsScreen({ nav }) {
   const settings = useSettings();
   const topPad = useScreenPad();
   const [server, setServer] = useState("");
-  const [solo, setSolo] = useState({ apiKey: "", abbDomain: "audiobookbay.lu", instantOnly: false });
+  const [solo, setSolo] = useState({ apiKey: "", abbDomain: "audiobookbay.lu", instantOnly: false, grUser: "", grShelf: "to-read" });
   useEffect(() => {
     getSoloSettings().then(setSolo).catch(() => {});
   }, []);
@@ -38,6 +38,8 @@ export default function SettingsScreen({ nav }) {
     if ("apiKey" in patch) await saveTorboxKey(next.apiKey.trim());
     if ("abbDomain" in patch) await saveAbbDomain(next.abbDomain.trim());
     if ("instantOnly" in patch) await saveInstantOnly(next.instantOnly);
+    if ("grUser" in patch) await saveGrUserId(next.grUser);
+    if ("grShelf" in patch) await saveGrShelf(next.grShelf);
   }
   const [checking, setChecking] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
@@ -458,6 +460,33 @@ export default function SettingsScreen({ nav }) {
             onEndEditing={() => updateSolo({ abbDomain: solo.abbDomain })}
             accessibilityLabel="AudiobookBay domain"
           />
+          <Divider />
+          <Text style={styles.cardLabel}>Goodreads user number</Text>
+          <TextInput
+            style={styles.soloInput}
+            placeholder="e.g. 12345678 — or paste your goodreads.com profile link"
+            placeholderTextColor={theme.dim}
+            autoCapitalize="none"
+            autoCorrect={false}
+            value={solo.grUser}
+            onChangeText={(t) => setSolo((s) => ({ ...s, grUser: t }))}
+            onEndEditing={() => updateSolo({ grUser: solo.grUser })}
+            accessibilityLabel="Goodreads user number"
+          />
+          <Text style={styles.cardNote}>Optional. Adds your Goodreads shelf as a second Discover feed — no key, no login. Your number is in your profile link: goodreads.com/user/show/&lt;number&gt;-name.</Text>
+          <Text style={styles.cardLabel}>Goodreads shelf</Text>
+          <TextInput
+            style={styles.soloInput}
+            placeholder="to-read"
+            placeholderTextColor={theme.dim}
+            autoCapitalize="none"
+            autoCorrect={false}
+            value={solo.grShelf}
+            onChangeText={(t) => setSolo((s) => ({ ...s, grShelf: t }))}
+            onEndEditing={() => updateSolo({ grShelf: solo.grShelf })}
+            accessibilityLabel="Goodreads shelf"
+          />
+          <Text style={styles.cardNote}>Any shelf works — to-read, currently-reading, read, or a custom one (“book club”).</Text>
           <View style={styles.soloRow}>
             <Text style={{ color: theme.text, flex: 1 }}>Instant streaming only</Text>
             <Switch value={!!solo.instantOnly} onValueChange={(v) => updateSolo({ instantOnly: v })} trackColor={{ true: theme.accent }} />

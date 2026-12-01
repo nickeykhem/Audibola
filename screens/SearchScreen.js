@@ -5,7 +5,8 @@ import {
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { theme } from "../src/theme";
-import { search, latest, importLink } from "../src/api";
+import { search, latest, shelf as shelfApi, importLink } from "../src/api";
+import { getSettings as getSoloSettings } from "../src/solo/settings";
 import { formatBytes, formatDuration } from "../src/format";
 import { audiobookEstimate } from "../src/playback/progressModel";
 import { getLibrary, wantToListen } from "../src/library";
@@ -31,7 +32,11 @@ const emptyCache = () => ({ q: "", items: [], searched: false, page: 1, noMore: 
 let cache = emptyCache();
 
 // Discover feed survives unmount the same way results do; refetch past its TTL.
-let feedCache = { items: [], page: 0, ts: 0, err: null };
+// Two sources: ABB's homepage and (optionally) the user's Goodreads shelf.
+// The picked source is module state too, so coming back from a book keeps it.
+const emptyFeed = () => ({ items: [], page: 0, ts: 0, err: null });
+const feedCaches = { abb: emptyFeed(), gr: emptyFeed() };
+let feedSrcSel = "abb";
 const FEED_TTL = 10 * 60 * 1000;
 
 const RECENT_MAX = 8;
@@ -52,10 +57,12 @@ export default function SearchScreen({ nav, params = {} }) {
   const [seriesNext, setSeriesNext] = useState([]); // [{ series, book, owned }] for "Continue the series"
   const [news, setNews] = useState([]); // [{ series, book }] for "New in your series"
   const [because, setBecause] = useState(null); // { because, books } for "Because you listened to…"
-  const [feed, setFeed] = useState(feedCache.items);
+  const [feed, setFeed] = useState(feedCaches[feedSrcSel].items);
   const [feedBusy, setFeedBusy] = useState(false);
-  const [feedErr, setFeedErr] = useState(feedCache.err);
-  const [feedPage, setFeedPage] = useState(feedCache.page);
+  const [feedErr, setFeedErr] = useState(feedCaches[feedSrcSel].err);
+  const [feedPage, setFeedPage] = useState(feedCaches[feedSrcSel].page);
+  const [feedSrc, setFeedSrc] = useState(feedSrcSel);
+  const [grOn, setGrOn] = useState(false); // Goodreads configured? (Settings → applies on app restart)
   // "Paste a link" import: browse the site in a browser, bring the book back.
   const [linkText, setLinkText] = useState("");
   const [linkBusy, setLinkBusy] = useState(false);
@@ -110,32 +117,47 @@ export default function SearchScreen({ nav, params = {} }) {
     requestGeneration.current += 1;
   }, []);
 
-  // Discover feed: newest AudiobookBay homepage listings, page-walkable.
-  const loadFeed = useCallback(async (page = 1, append = false) => {
+  // Discover feed: newest AudiobookBay listings (page-walkable) or the
+  // user's Goodreads shelf (single page; tiles run an ABB search on tap).
+  const loadFeed = useCallback(async (page = 1, append = false, src = feedSrcSel) => {
     setFeedBusy(true);
     setFeedErr(null);
     try {
-      const items = await latest(page);
+      const items = src === "gr" ? await shelfApi() : await latest(page);
       setFeed((cur) => {
         const base = append ? cur : [];
         const seen = new Set(base.map((b) => b.id));
         const next = [...base, ...items.filter((it) => it && it.id && !seen.has(it.id))];
-        feedCache = { items: next, page, ts: Date.now(), err: null };
+        feedCaches[src] = { items: next, page, ts: Date.now(), err: null };
         return next;
       });
       setFeedPage(page);
     } catch (e) {
       const msg = (e && e.message) || "Couldn't load the latest books.";
       setFeedErr(msg);
-      if (!append) feedCache = { ...feedCache, err: msg };
+      if (!append) feedCaches[src] = { ...feedCaches[src], err: msg };
     } finally {
       setFeedBusy(false);
     }
   }, []);
 
   useEffect(() => {
-    if (!feedCache.items.length || Date.now() - feedCache.ts > FEED_TTL) loadFeed(1);
+    getSoloSettings()
+      .then((s) => setGrOn(!!(s && s.grUser)))
+      .catch(() => {});
+    if (!feedCaches[feedSrcSel].items.length || Date.now() - feedCaches[feedSrcSel].ts > FEED_TTL) loadFeed(1);
   }, [loadFeed]);
+
+  function switchFeed(src) {
+    if (src === feedSrc) return;
+    setFeedSrc(src);
+    feedSrcSel = src;
+    const c = feedCaches[src];
+    setFeed(c.items);
+    setFeedErr(c.err);
+    setFeedPage(c.page);
+    if (!c.items.length || Date.now() - c.ts > FEED_TTL) loadFeed(1, false, src);
+  }
 
   async function rememberSearch(query) {
     // Category chips aren't "searches" worth remembering.
@@ -552,11 +574,27 @@ export default function SearchScreen({ nav, params = {} }) {
             ))}
           </ScrollView>
 
+          {grOn ? (
+            <View style={styles.srcRow}>
+              {[["abb", "Latest from ABB"], ["gr", "Goodreads shelf"]].map(([k, label]) => (
+                <TouchableOpacity
+                  key={k}
+                  style={[styles.srcChip, feedSrc === k && styles.srcChipOn]}
+                  onPress={() => switchFeed(k)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: feedSrc === k }}
+                  accessibilityLabel={`Discover feed: ${label}`}
+                >
+                  <Text style={[styles.srcChipTxt, feedSrc === k && styles.srcChipTxtOn]}>{label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
           <SectionHead
-            title="Latest additions"
+            title={feedSrc === "gr" ? "From your shelf" : "Latest additions"}
             action={feed.length > 0 && !feedBusy ? "Refresh" : null}
             actionLabel="Refresh the feed"
-            onAction={() => loadFeed(1)}
+            onAction={() => loadFeed(1, false, feedSrc)}
           />
           {feedBusy && feed.length === 0 ? (
             <SkeletonRows count={3} />
@@ -564,9 +602,11 @@ export default function SearchScreen({ nav, params = {} }) {
             <View style={[styles.group, styles.notice]}>
               <View style={styles.noticeHead}>
                 <View style={styles.warnDot} />
-                <Text style={styles.noticeTitle}>Couldn’t reach AudiobookBay</Text>
+                <Text style={styles.noticeTitle}>{feedSrc === "gr" ? "Couldn’t reach Goodreads" : "Couldn’t reach AudiobookBay"}</Text>
               </View>
-              <Text style={styles.noticeTxt}>The site may be blocking the app for a while. Pasting a book link above still works.</Text>
+              <Text style={styles.noticeTxt}>{feedSrc === "gr"
+                ? "Check the Goodreads user number in Settings. Switching to “Latest from ABB” keeps the app usable in the meantime."
+                : "The site may be blocking the app for a while. Pasting a book link above still works."}</Text>
               <Text style={styles.noticeErr} numberOfLines={2}>{feedErr}</Text>
               <TouchableOpacity style={styles.accentBtn} onPress={() => loadFeed(1)} accessibilityRole="button">
                 <Text style={styles.accentTxt}>Try again</Text>
@@ -578,9 +618,9 @@ export default function SearchScreen({ nav, params = {} }) {
                 <TouchableOpacity
                   key={b.id}
                   style={{ width: cell }}
-                  onPress={() => nav.navigate("book", { item: b })}
+                  onPress={() => (feedSrc === "gr" ? run(b.search || b.title) : nav.navigate("book", { item: b }))}
                   accessibilityRole="button"
-                  accessibilityLabel={`${b.title}${b.author ? ` by ${b.author}` : ""}${b.cached ? ", instant" : ""}. Opens the book`}
+                  accessibilityLabel={`${b.title}${b.author ? ` by ${b.author}` : ""}${b.cached ? ", instant" : ""}. ${feedSrc === "gr" ? "Searches AudiobookBay" : "Opens the book"}`}
                 >
                   <View>
                     <CoverArt uri={b.poster} size={cell} radius={10} />
@@ -597,8 +637,8 @@ export default function SearchScreen({ nav, params = {} }) {
               <Text style={styles.hello}>Search for a title or author above, or tap a category to explore.</Text>
             </View>
           )}
-          {feed.length > 0 ? (
-            <TouchableOpacity style={styles.secondaryBtnWide} onPress={() => loadFeed(feedPage + 1, true)} disabled={feedBusy} accessibilityRole="button">
+          {feed.length > 0 && feedSrc === "abb" ? (
+            <TouchableOpacity style={styles.secondaryBtnWide} onPress={() => loadFeed(feedPage + 1, true, "abb")} disabled={feedBusy} accessibilityRole="button">
               {feedBusy ? <ActivityIndicator color={theme.accent} size="small" /> : <Text style={styles.secondaryTxt}>Show more</Text>}
             </TouchableOpacity>
           ) : null}
@@ -933,6 +973,11 @@ const styles = StyleSheet.create({
   moreUploads: { paddingVertical: 8, paddingLeft: 68 },
   moreUploadsTxt: { color: theme.accent, fontWeight: "600", fontSize: 13 },
   filterRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 },
+  srcRow: { flexDirection: "row", gap: 8, paddingHorizontal: PAD, marginTop: 14 },
+  srcChip: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 },
+  srcChipOn: { backgroundColor: theme.button, borderColor: theme.button },
+  srcChipTxt: { color: theme.sub, fontWeight: "600", fontSize: 13 },
+  srcChipTxtOn: { color: "#fff" },
   filterChip: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 },
   filterChipActive: { backgroundColor: theme.button, borderColor: theme.button },
   filterChipTxt: { color: theme.sub, fontWeight: "600", fontSize: 13 },

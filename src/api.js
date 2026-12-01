@@ -31,6 +31,17 @@ export async function latest(page = 1) {
   }
 }
 
+// shelf() → Discover feed from the user's Goodreads shelf (public widget
+// page — no key, no login). Independent host: works while ABB cools down.
+export async function shelf() {
+  try {
+    const j = await solo.shelf();
+    return (j && j.results) || [];
+  } catch (e) {
+    throw new Error((e && e.message) || "Couldn't reach Goodreads.");
+  }
+}
+
 // getStreams(id) → { ready, status, title, type, format, bitrate, streams:[{title,url,filename,size}] }
 export async function getStreams(id, opts = {}) {
   try {

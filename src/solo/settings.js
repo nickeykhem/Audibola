@@ -21,16 +21,35 @@ export async function saveInstantOnly(on) {
   await AsyncStorage.setItem(INSTANT_KEY, on ? "1" : "");
 }
 
+// Goodreads shelf (optional second Discover feed). Stored as typed — a bare
+// user number or a pasted profile link; goodreads.js parses it per use.
+const GR_USER_KEY = "bustaudio_solo_gr_user";
+const GR_SHELF_KEY = "bustaudio_solo_gr_shelf";
+export async function saveGrUserId(value) {
+  const v = String(value || "").trim();
+  if (v) await AsyncStorage.setItem(GR_USER_KEY, v);
+  else await AsyncStorage.removeItem(GR_USER_KEY);
+}
+export async function saveGrShelf(value) {
+  const v = String(value || "").trim();
+  if (v) await AsyncStorage.setItem(GR_SHELF_KEY, v);
+  else await AsyncStorage.removeItem(GR_SHELF_KEY);
+}
+
 export async function getSettings() {
-  const [apiKey, abbDomain, instant] = await Promise.all([
+  const [apiKey, abbDomain, instant, grUser, grShelf] = await Promise.all([
     getTorboxKey(),
     AsyncStorage.getItem(DOMAIN_KEY),
     AsyncStorage.getItem(INSTANT_KEY),
+    AsyncStorage.getItem(GR_USER_KEY),
+    AsyncStorage.getItem(GR_SHELF_KEY),
   ]);
   return {
     apiKey,
     abbDomain: abbDomain || "audiobookbay.lu",
     instantOnly: instant === "1",
+    grUser: grUser || "",
+    grShelf: grShelf || "to-read",
   };
 }
 

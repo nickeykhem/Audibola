@@ -46,6 +46,8 @@ jest.mock("../api", () => ({
   health: jest.fn(async () => ({ ok: true })),
   getSeries: jest.fn(async () => null),
   getSimilar: jest.fn(async () => null),
+  latest: jest.fn(async () => []),
+  shelf: jest.fn(async () => []),
 }));
 
 const player = require("../player");
@@ -963,4 +965,34 @@ test("the Download tab lists the TorBox queue with status chips; tap opens, long
   await waitFor(() => expect(screen.queryByText("Queued Book")).toBeNull());
   await fireEvent.press(screen.getByLabelText("Stop waiting for Stuck Book"));
   expect(await screen.findByText("Nothing on TorBox yet")).toBeTruthy();
+});
+
+test("discover: Goodreads shelf is a second source; tiles render and a tap runs an ABB search", async () => {
+  await AsyncStorage.setItem("bustaudio_solo_gr_user", "7");
+  api.shelf.mockResolvedValueOnce([
+    { id: "gr:123", source: "Goodreads", title: "Dune", author: "Frank Herbert", poster: null, cached: null, search: "Dune Frank" },
+  ]);
+  await render(<SearchScreen nav={nav} />);
+  const clear = screen.queryByLabelText("Clear search"); // results kept from an earlier test
+  if (clear) await fireEvent.press(clear);
+  await fireEvent.press(await screen.findByText("Goodreads shelf"));
+  await waitFor(() => expect(api.shelf).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText("Dune")).toBeTruthy();
+  expect(screen.getByText("From your shelf")).toBeTruthy();
+  // No torrent was touched: Goodreads rows are a wish list; the tap searches ABB.
+  api.search.mockResolvedValueOnce([]);
+  await fireEvent.press(screen.getByText("Dune"));
+  await waitFor(() => expect(api.search).toHaveBeenCalledWith("Dune Frank", 1));
+  // Hand the module-level source pick back so later tests see the default.
+  await fireEvent.press(screen.getByLabelText("Clear search"));
+  await fireEvent.press(screen.getByText("Latest from ABB"));
+});
+
+test("discover: without a Goodreads user number the shelf toggle stays hidden", async () => {
+  await AsyncStorage.removeItem("bustaudio_solo_gr_user");
+  await render(<SearchScreen nav={nav} />);
+  const clear = screen.queryByLabelText("Clear search");
+  if (clear) await fireEvent.press(clear);
+  await screen.findByText(/LATEST ADDITIONS|Latest additions|Search audiobooks/);
+  expect(screen.queryByText("Goodreads shelf")).toBeNull();
 });

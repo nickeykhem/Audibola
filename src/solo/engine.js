@@ -7,6 +7,7 @@
 // remains decodeable for books saved to the library in earlier versions —
 // see itemid.js "arv:" — but is no longer searched or browsed.)
 import { searchAudiobookBay, latestAudiobookBay, qualityScore, abbNetworkState, abbDomain, noteAbbBlocked, ABB_TIMEOUT_TTL_MS, hydrateAbbBook } from "./abb";
+import { latestFromGoodreads } from "./goodreads";
 import { parseImportLink } from "./linkimport";
 import { expandArchiveItem } from "./archiveorg";
 import { enrichWithin, details as fetchDetails, parseNameParts } from "./covers";
@@ -117,6 +118,14 @@ export async function search(query, page = 1) {
   }
   const results = await finalize(abbItems, settings);
   return { results, warnings };
+}
+
+// Goodreads shelf → { results } for the second Discover feed. Deliberately
+// no ABB, no TorBox: this feed keeps working while ABB's anti-scraper
+// cooldown is active. Tiles carry a `search` string the UI runs on tap.
+export async function shelf() {
+  const settings = await getSettings();
+  return latestFromGoodreads(settings.grUser, settings.grShelf, 40);
 }
 
 // Discover feed → { results, warnings }. The AudiobookBay homepage, as-is.
