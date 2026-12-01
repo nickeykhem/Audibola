@@ -2,7 +2,7 @@
   "expo": {
     "name": "Audibola",
     "slug": "audibola",
-    "version": "4.5.0",
+    "version": "4.6.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#15101c",
@@ -25,7 +25,7 @@
         "backgroundColor": "#15101c"
       }
     },
-    "runtimeVersion": "4.5.0",
+    "runtimeVersion": "4.6.0",
     "updates": {
       "fallbackToCacheTimeout": 0,
       "url": "https://u.expo.dev/836379ac-471a-4dd9-90d0-954f2fd42401"
