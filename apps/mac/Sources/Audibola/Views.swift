@@ -4,12 +4,16 @@ import SwiftUI
 
 private let audibolaViolet = Theme.accent
 
+/// Navigation value for the book detail screen (library card click).
+struct BookRef: Hashable {
+  let id: String
+}
+
 enum Tab: String, CaseIterable, Identifiable {
   case library = "Library"
   case discover = "Discover"
   case search = "Search"
   case downloads = "Downloads"
-  case settings = "Settings"
   var id: String { rawValue }
   var icon: String {
     switch self {
@@ -17,7 +21,6 @@ enum Tab: String, CaseIterable, Identifiable {
     case .discover: return "sparkles"
     case .search: return "magnifyingglass"
     case .downloads: return "square.and.arrow.down"
-    case .settings: return "gearshape"
     }
   }
 }
@@ -25,6 +28,7 @@ enum Tab: String, CaseIterable, Identifiable {
 struct RootView: View {
   @Environment(LibraryStore.self) private var store
   @Environment(PlayerModel.self) private var player
+  @State private var droppingFiles = false
 
   var body: some View {
     @Bindable var store = store
@@ -50,12 +54,17 @@ struct RootView: View {
         .scrollContentBackground(.hidden)
         .navigationSplitViewColumnWidth(min: 150, ideal: 175)
       } detail: {
-        detail
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .background(Theme.bg)
-          .navigationTitle(store.tab.rawValue)
-          .toolbarBackground(Theme.bg, for: .windowToolbar)
-          .frame(minWidth: 640, minHeight: 420)
+        NavigationStack(path: Binding(get: { store.path }, set: { store.path = $0 })) {
+          detail
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationDestination(for: BookRef.self) { ref in
+              BookDetailView(bookID: ref.id)
+            }
+        }
+        .background(Theme.bg)
+        .navigationTitle(store.tab.rawValue)
+        .toolbarBackground(Theme.bg, for: .windowToolbar)
+        .frame(minWidth: 640, minHeight: 420)
       }
       if player.bookId != nil {
         PlayerBar()
@@ -65,6 +74,25 @@ struct RootView: View {
     .animation(.smooth(duration: 0.25), value: player.bookId != nil)
     .tint(audibolaViolet)
     .preferredColorScheme(.dark)
+    // Drag a magnet link or an audio file onto the window to add & play it.
+    .dropDestination(for: URL.self, action: { urls, _ in
+      store.handleDrop(urls)
+    }, isTargeted: { droppingFiles = $0 })
+    .overlay {
+      if droppingFiles {
+        RoundedRectangle(cornerRadius: 12)
+          .strokeBorder(audibolaViolet, style: StrokeStyle(lineWidth: 3, dash: [8, 5]))
+          .background(audibolaViolet.opacity(0.08))
+          .overlay(
+            Text("Drop a magnet link or audio file")
+              .font(.headline).foregroundStyle(Theme.text)
+              .padding(10).padding(.horizontal, 6)
+              .background(.ultraThinMaterial, in: Capsule())
+          )
+          .padding(10)
+          .allowsHitTesting(false)
+      }
+    }
     .alert("Audibola", isPresented: Binding(
       get: { store.lastError != nil },
       set: { if !$0 { store.lastError = nil } })
@@ -81,8 +109,107 @@ struct RootView: View {
     case .discover: DiscoverView()
     case .search: SearchView()
     case .downloads: DownloadsView()
-    case .settings: SettingsView()
     }
+  }
+}
+
+// MARK: - Book detail (zoom destination)
+
+/// Apple Books-style detail: opened by clicking a library card (zoom
+/// transition on macOS 15+). Playback, TorBox download and removal live
+/// here so the grid keeps its single-click-to-browse feel.
+struct BookDetailView: View {
+  let bookID: String
+  @Environment(LibraryStore.self) private var store
+  @Environment(PlayerModel.self) private var player
+  @Environment(\.dismiss) private var dismiss
+  private var dl: DownloadsModel { DownloadsModel.shared }
+
+  var body: some View {
+    let book = store.summaries().first { $0.id == bookID }
+    let sourceText = bookID.hasPrefix("local:") ? "Local file"
+      : bookID.hasPrefix("arv:") ? "From Archive.org"
+      : bookID.hasPrefix("tbab:") ? "Streamed via TorBox" : ""
+    ScrollView {
+      VStack(alignment: .leading, spacing: 20) {
+        HStack(alignment: .top, spacing: 22) {
+          CoverCell(poster: book?.poster) {
+            Image(systemName: "book.closed")
+              .font(.system(size: 44)).foregroundStyle(Theme.sub)
+          }
+          .frame(width: 200)
+          .hoverCard()
+
+          VStack(alignment: .leading, spacing: 8) {
+            Text(book?.title ?? "Book")
+              .font(.title2.bold()).foregroundStyle(Theme.text)
+              .fixedSize(horizontal: false, vertical: true)
+            if let author = book?.author, !author.isEmpty {
+              Text("by \(author)").foregroundStyle(Theme.sub)
+            }
+            if book?.finished == true {
+              Label("Finished", systemImage: "checkmark.seal.fill")
+                .foregroundStyle(Theme.good)
+            } else if let b = book, b.duration > 0 {
+              Text("Position: \(PlayerBar.time(b.position)) of \(PlayerBar.time(b.duration))")
+                .foregroundStyle(Theme.sub)
+            }
+            Text(sourceText)
+              .font(.footnote).foregroundStyle(Theme.dim)
+            Spacer(minLength: 0)
+          }
+          Spacer(minLength: 20)
+        }
+
+        if let b = book, b.duration > 0, !b.finished {
+          VStack(alignment: .leading, spacing: 6) {
+            ProgressView(value: min(b.position / b.duration, 1))
+              .tint(audibolaViolet)
+            Text("\(Int(min(b.position / b.duration, 1) * 100))% listened")
+              .font(.footnote).foregroundStyle(Theme.sub)
+          }
+          .frame(maxWidth: 420, alignment: .leading)
+        }
+
+        HStack(spacing: 12) {
+          Button {
+            Task { await store.play(id: bookID) }   // re-tap toggles pause
+          } label: {
+            Label(player.bookId == bookID && player.isPlaying ? "Pause"
+                  : ((book?.position ?? 0) > 3 ? "Resume" : "Play"),
+                  systemImage: player.bookId == bookID && player.isPlaying ? "pause.fill" : "play.fill")
+              .frame(minWidth: 96)
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.large)
+
+          if dl.isDownloading(bookID) {
+            Button { dl.cancel(bookID) } label: {
+              Label("Cancel Download", systemImage: "xmark.circle")
+            }
+          } else if dl.isDownloaded(bookID) {
+            Button { dl.remove(bookID) } label: {
+              Label("Delete Download", systemImage: "trash")
+            }
+          } else if bookID.hasPrefix("tbab:") {
+            Button { Task { await store.download(id: bookID) } } label: {
+              Label("Download on TorBox", systemImage: "arrow.down.circle")
+            }
+          }
+
+          Spacer()
+
+          Button("Remove from Library", role: .destructive) {
+            if player.bookId == bookID { player.close() }
+            store.removeBook(bookID)
+            dismiss()
+          }
+        }
+      }
+      .padding(24)
+    }
+    .background(Theme.bg)
+    .navigationTitle(book?.title ?? "Book")
   }
 }
 
@@ -147,10 +274,8 @@ struct LibraryView: View {
           LazyVGrid(columns: coverGrid, alignment: .leading, spacing: 20) {
             ForEach(books) { book in
               let isThis = player.bookId == book.id
+              NavigationLink(value: BookRef(id: book.id)) {
               VStack(alignment: .leading, spacing: 6) {
-                Button {
-                  Task { await store.play(id: book.id) }
-                } label: {
                   CoverCell(poster: book.poster) {
                     Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(Theme.sub)
                   }
@@ -179,8 +304,6 @@ struct LibraryView: View {
                       ProgressView().tint(audibolaViolet)
                     }
                   }
-                }
-                .buttonStyle(.plain)
                 // Title carries the author ("… - Author") like the phone grid,
                 // so no separate author line.
                 Text(book.title).font(.callout).lineLimit(2, reservesSpace: true)
@@ -191,6 +314,8 @@ struct LibraryView: View {
                   .controlSize(.mini).tint(audibolaViolet)
                   .opacity(book.duration > 0 && !book.finished ? 1 : 0)
               }
+              }
+              .buttonStyle(.plain)
               .frame(maxWidth: .infinity, alignment: .topLeading)
               .cardPanel()
               .contentShape(Rectangle())
@@ -241,7 +366,10 @@ struct DiscoverView: View {
                : "Your “\(Settings.shared.grShelf)” shelf is empty on Goodreads.")
         } actions: {
           if Settings.shared.grUser.trimmingCharacters(in: .whitespaces).isEmpty {
-            Button("Open Settings") { store.tab = .settings }
+            SettingsLink {
+              Text("Open Settings")
+            }
+            .buttonStyle(.borderedProminent)
           }
         }
       } else {

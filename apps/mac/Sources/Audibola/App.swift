@@ -52,7 +52,6 @@ struct AudibolaApp: App {
         Button("Discover") { LibraryStore.shared.tab = .discover }.keyboardShortcut("2")
         Button("Search") { LibraryStore.shared.tab = .search }.keyboardShortcut("3")
         Button("Downloads") { LibraryStore.shared.tab = .downloads }.keyboardShortcut("4")
-        Button("Settings") { LibraryStore.shared.tab = .settings }.keyboardShortcut("5")
       }
       CommandMenu("Playback") {
         Button("Play/Pause") { PlayerModel.shared.toggle() }.keyboardShortcut("p")
@@ -61,6 +60,64 @@ struct AudibolaApp: App {
         Button("Close Player") { PlayerModel.shared.close() }
           .keyboardShortcut("w", modifiers: [.command, .shift])
       }
+    }
+
+    // Native Preferences window (⌘,) — replaced the Settings sidebar tab.
+    // (SwiftUI.Settings — our own `Settings` model class shadows the name.)
+    SwiftUI.Settings {
+      SettingsScreen()
+    }
+
+    // Music.app-style Now Playing item in the system menu bar.
+    MenuBarExtra {
+      MenuBarNowPlaying()
+        .environment(store)
+        .environment(player)
+    } label: {
+      Image(systemName: player.bookId == nil ? "headphones"
+            : player.isPlaying ? "waveform" : "play.circle")
+    }
+  }
+}
+
+/// The ⌘, Preferences window content (SettingsView sized for a settings
+/// window rather than the sidebar tab it used to live in).
+struct SettingsScreen: View {
+  var body: some View {
+    SettingsView()
+      .frame(width: 560, height: 560)
+  }
+}
+
+/// Menu-bar dropdown: playback controls without bringing the window forward.
+struct MenuBarNowPlaying: View {
+  @Environment(LibraryStore.self) private var store
+  @Environment(PlayerModel.self) private var player
+
+  var body: some View {
+    if let id = player.bookId {
+      Text(player.title).lineLimit(1)
+      if let author = player.author, !author.isEmpty {
+        Text("by \(author)").lineLimit(1)
+      }
+      Divider()
+      Button(player.isPlaying ? "Pause" : "Play/Pause") { player.toggle() }
+      Button("Back 30 Seconds") { player.skip(-30) }
+      Button("Forward 30 Seconds") { player.skip(30) }
+      Divider()
+      Button("Close Player") { player.close() }
+      Button("Remove from Library…") {
+        store.removeBook(id)
+        player.close()
+      }
+    } else {
+      Text("Nothing playing").foregroundStyle(.secondary)
+    }
+    Divider()
+    Button("Show Audibola") {
+      NSApp.activate(ignoringOtherApps: true)
+      NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) })?
+        .makeKeyAndOrderFront(nil)
     }
   }
 }

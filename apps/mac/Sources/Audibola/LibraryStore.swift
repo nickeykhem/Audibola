@@ -14,6 +14,8 @@ public final class LibraryStore {
   public var library: [String: JSONDict] = [:]
   /// User-facing transient errors (alerts). Mirrors the RN toast/error cards.
   public var lastError: String?
+  /// Navigation path of the detail column (book zoom detail stack).
+  var path: [BookRef] = []
   /// Selected sidebar tab (lives here so toolbar/Deep actions can switch it).
   var tab: Tab = .library
 
@@ -152,6 +154,47 @@ public final class LibraryStore {
     return r
   }
 
+  // MARK: drag & drop (magnet links / audio files onto the window)
+
+  /// Handles URLs dropped on the window: magnet links become TorBox library
+  /// entries, local audio files are registered under a `local:` id and both
+  /// start playing. Returns false for unsupported payloads.
+  @discardableResult
+  public func handleDrop(_ urls: [URL]) -> Bool {
+    let audioExts: Set<String> = ["mp3", "m4a", "m4b", "m4p", "mp4", "aac", "alac",
+                                  "flac", "wav", "aiff", "aif", "ogg", "opus"]
+    var lastID: String?
+    for url in urls {
+      if url.isFileURL, audioExts.contains(url.pathExtension.lowercased()),
+         FileManager.default.fileExists(atPath: url.path) {
+        let id = "local:" + url.lastPathComponent
+        ensureEntry(id: id, title: url.deletingPathExtension().lastPathComponent,
+                    author: nil, poster: nil, format: nil)
+        if var e = library[id], e["file"] as? String != url.path {
+          e["file"] = url.path
+          library[id] = e
+          save()
+        }
+        lastID = id
+      } else if url.scheme == "magnet" || url.absoluteString.hasPrefix("magnet:") {
+        let magnet = url.absoluteString
+        let id = ItemId.encode(TorrentItem(magnet: magnet))
+        // Prefer the magnet's display-name (dn=) like the phone import does.
+        let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first(where: { $0.name == "dn" })?.value
+        ensureEntry(id: id, title: name?.isEmpty == false ? name! : "TorBox magnet",
+                    author: nil, poster: nil, format: nil)
+        lastID = id
+      }
+    }
+    guard let id = lastID else {
+      lastError = "Drop a magnet link or an audio file (mp3, m4b, …)."
+      return false
+    }
+    Task { await play(id: id) }
+    return true
+  }
+
   // MARK: playback convenience
 
   /// Resolve and start playback for a library id (engine.js getStreams).
@@ -162,6 +205,25 @@ public final class LibraryStore {
     if p.bookId == id && !p.streams.isEmpty { p.toggle(); return }
     if p.loading { return } // one resolution at a time
     guard let e = library[id] else { return }
+    // Dropped local audio file: play it in place (no resolution needed).
+    if id.hasPrefix("local:") {
+      let path = e["file"] as? String
+      if let path, FileManager.default.fileExists(atPath: path) {
+        let fileURL = URL(fileURLWithPath: path)
+        var size: Int64?
+        if let v = try? fileURL.resourceValues(forKeys: [.fileSizeKey]), let n = v.fileSize { size = Int64(n) }
+        let stream = StreamFile(title: fileURL.deletingPathExtension().lastPathComponent,
+                                url: fileURL.absoluteString,
+                                filename: fileURL.lastPathComponent, size: size)
+        p.start(entry: e,
+                info: StreamInfo(ready: true, instantBlocked: false, status: "ok",
+                                 title: asStr(e["title"]) ?? "", format: nil, streams: [stream]),
+                store: self)
+      } else {
+        lastError = "Local file not found: \(path ?? "?")"
+      }
+      return
+    }
     // Fully-downloaded books play straight off disk — no TorBox round-trip.
     if let local = DownloadsModel.shared.localStreamInfo(for: id, title: asStr(e["title"]) ?? "") {
       p.start(entry: e, info: local, store: self)

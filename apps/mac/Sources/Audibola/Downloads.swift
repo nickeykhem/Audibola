@@ -3,6 +3,7 @@
 // ~/Library/Application Support/Audibola/downloads/<hash>/ so the book
 // plays fully offline. The phone persists jobs across kills; the Mac keeps
 // jobs in memory but the FILES (and a .complete marker) survive restarts.
+import AppKit
 import CryptoKit
 import Foundation
 import Observation
@@ -50,6 +51,18 @@ public final class DownloadsModel {
   public func isDownloaded(_ id: String) -> Bool { downloadedIds.contains(id) }
   public func isDownloading(_ id: String) -> Bool { inFlight.contains(id) }
 
+  /// Dock tile badge showing aggregate download % while anything is fetching.
+  private func updateBadge() {
+    guard !inFlight.isEmpty else {
+      if NSApp.dockTile.badgeLabel != nil { NSApp.dockTile.badgeLabel = nil }
+      return
+    }
+    var sum = 0.0
+    for i in inFlight { sum += jobs[i]?.frac ?? 0 }
+    let pct = Int((sum / Double(inFlight.count)) * 100)
+    NSApp.dockTile.badgeLabel = "\(min(99, max(1, pct)))"
+  }
+
   /// Stable short folder name for a book id (ids carry ':' and base64 junk).
   private func bookDir(_ id: String) -> URL {
     let digest = SHA256.hash(data: Data(id.utf8))
@@ -82,7 +95,8 @@ public final class DownloadsModel {
   public func download(id: String, title: String, streams: [StreamFile]) async {
     guard !isDownloading(id), !isDownloaded(id) else { return }
     inFlight.insert(id)
-    defer { inFlight.remove(id) }
+    updateBadge()
+    defer { inFlight.remove(id); updateBadge() }
     var job = Job(id: id, title: title, totalFiles: max(1, streams.count))
     jobs[id] = job
     let dir = bookDir(id)
@@ -97,7 +111,10 @@ public final class DownloadsModel {
       do {
         try await downloadFile(session: session, owner: id, from: url, to: dest,
                                onProgress: { [weak self] frac in
-                                 Task { @MainActor in self?.jobs[id]?.currentFrac = frac }
+                                 Task { @MainActor in
+                                   self?.jobs[id]?.currentFrac = frac
+                                   self?.updateBadge()
+                                 }
                                })
         job.doneFiles = i + 1
         job.currentFrac = 0
