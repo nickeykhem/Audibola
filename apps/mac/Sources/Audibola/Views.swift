@@ -1,8 +1,8 @@
-// Views.swift — the four screens + the bottom player bar. Dark theme, violet
-// accent #8B5CF6, NavigationSplitView sidebar (per the app spec).
+// Views.swift — the four screens + the bottom player bar. Theme is a 1:1 port
+// of the phone's src/theme.js (see Theme.swift): violet-black bg, card panels.
 import SwiftUI
 
-let audibolaViolet = Color(red: 0x8B / 255.0, green: 0x5C / 255.0, blue: 0xF6 / 255.0)
+private let audibolaViolet = Theme.accent
 
 enum Tab: String, CaseIterable, Identifiable {
   case library = "Library"
@@ -30,11 +30,17 @@ struct RootView: View {
     NavigationSplitView {
       List(Tab.allCases, selection: $tab) { t in
         Label(t.rawValue, systemImage: t.icon).tag(t)
+          .foregroundStyle(Theme.text)
       }
+      .scrollContentBackground(.hidden)
+      .background(Theme.bg)
       .navigationSplitViewColumnWidth(min: 150, ideal: 175)
     } detail: {
       detail
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.bg)
         .navigationTitle(tab?.rawValue ?? "Audibola")
+        .toolbarBackground(Theme.bg, for: .windowToolbar)
         .frame(minWidth: 640, minHeight: 420)
     }
     .tint(audibolaViolet)
@@ -65,39 +71,77 @@ struct RootView: View {
 
 // MARK: - Cover cell
 
+/// The exact pixel width the current grid gave a card, minus panel padding.
+/// Set by Library/Discover via `.environment(\.coverWidth, …)` so CoverCell
+/// can hard-frame the cover (Button(.plain) sizes to the image's IDEAL size,
+/// which made aspectRatio overflow the column and overlap neighbours).
+private struct CoverWidthKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
+extension EnvironmentValues {
+  var coverWidth: CGFloat? {
+    get { self[CoverWidthKey.self] }
+    set { self[CoverWidthKey.self] = newValue }
+  }
+}
+
 struct CoverCell<Content: View>: View {
   var poster: String?
   @ViewBuilder var fallback: Content
+  @Environment(\.coverWidth) private var coverWidth
 
-  var body: some View {
+  private var shape: some View {
     Group {
       if let s = poster, let url = URL(string: s) {
         AsyncImage(url: url) { img in
           img.resizable().scaledToFill()
         } placeholder: {
-          Color.white.opacity(0.06)
+          LinearGradient(colors: Theme.coverGradient, startPoint: .top, endPoint: .bottom)
         }
       } else {
+        // Fallback cover: phone's Cover component is a gradient tile + glyph.
         ZStack {
-          Color.white.opacity(0.06)
+          LinearGradient(colors: Theme.coverGradient, startPoint: .top, endPoint: .bottom)
           fallback
         }
       }
     }
-    .frame(maxWidth: .infinity)
-    .aspectRatio(2.0 / 3.0, contentMode: .fit)
-    .clipShape(RoundedRectangle(cornerRadius: 8))
-    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.08)))
+  }
+
+  var body: some View {
+    // Hard size when the grid told us the width; aspectRatio only standalone.
+    shape
+      .modifier(CoverSizing(width: coverWidth))
+      .clipShape(RoundedRectangle(cornerRadius: 8))
+      .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border, lineWidth: 1))
+  }
+}
+
+private struct CoverSizing: ViewModifier {
+  var width: CGFloat?
+  func body(content: Content) -> some View {
+    if let w = width {
+      content.frame(width: w, height: w * 1.5)
+    } else {
+      content
+        .frame(maxWidth: .infinity)
+        .aspectRatio(2.0 / 3.0, contentMode: .fit)
+    }
   }
 }
 
 // MARK: - Library
 
+/// Column layout math shared by Library/Discover: ~188pt card pitch.
+private func audibolaGrid(_ width: CGFloat) -> (items: [GridItem], cardW: CGFloat, coverW: CGFloat) {
+  let cols = max(2, Int((width + 18) / 188))
+  let cardW = max(140, (width - CGFloat(cols) * 18) / CGFloat(cols))
+  // cardW = 9 gutter + 10 panel pad + cover + 10 panel pad + 9 gutter
+  return (Array(repeating: GridItem(.fixed(cardW), spacing: 18), count: cols),
+          cardW, cardW - 38)
+}
+
 struct LibraryView: View {
   @Environment(LibraryStore.self) private var store
   @Environment(PlayerModel.self) private var player
-
-  private let columns = [GridItem(.adaptive(minimum: 130, maximum: 180), spacing: 16)]
 
   var body: some View {
     let books = store.summaries()
@@ -107,41 +151,49 @@ struct LibraryView: View {
                                systemImage: "books.vertical",
                                description: Text("Import books from Discover or add them from Search."))
       } else {
-        ScrollView {
-          LazyVGrid(columns: columns, spacing: 20) {
-            ForEach(books) { book in
-              VStack(alignment: .leading, spacing: 6) {
-                Button {
-                  Task { await store.play(id: book.id) }
-                } label: {
-                  CoverCell(poster: book.poster) {
-                    Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(.secondary)
-                  }
-                  .overlay(alignment: .topTrailing) {
-                    if book.finished {
-                      Image(systemName: "checkmark.seal.fill")
-                        .foregroundStyle(.green).padding(4)
+        GeometryReader { geo in
+          let grid = audibolaGrid(geo.size.width - 24)
+          ScrollView {
+            LazyVGrid(columns: grid.items, alignment: .leading, spacing: 18) {
+              ForEach(books) { book in
+                VStack(alignment: .leading, spacing: 6) {
+                  Button {
+                    Task { await store.play(id: book.id) }
+                  } label: {
+                    CoverCell(poster: book.poster) {
+                      Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(Theme.sub)
+                    }
+                    .frame(width: grid.coverW)
+                    .overlay(alignment: .topTrailing) {
+                      if book.finished {
+                        Image(systemName: "checkmark.seal.fill")
+                          .foregroundStyle(Theme.good).padding(4)
+                      }
                     }
                   }
+                  .buttonStyle(.plain)
+                  Text(book.title).font(.callout).lineLimit(2).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                  if let a = book.author { Text(a).font(.caption).foregroundStyle(Theme.sub).lineLimit(1) }
+                  if book.duration > 0 && !book.finished {
+                    // Thin progress bar (spec).
+                    ProgressView(value: min(book.position / book.duration, 1))
+                      .controlSize(.mini).tint(audibolaViolet)
+                  }
                 }
-                .buttonStyle(.plain)
-                Text(book.title).font(.callout).lineLimit(2)
-                if let a = book.author { Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                if book.duration > 0 && !book.finished {
-                  // Thin progress bar (spec).
-                  ProgressView(value: min(book.position / book.duration, 1))
-                    .controlSize(.mini).tint(audibolaViolet)
-                }
-              }
-              .contextMenu {
-                Button("Remove from Library", role: .destructive) {
-                  if player.bookId == book.id { player.close() }
-                  store.removeBook(book.id)
+                .frame(width: grid.cardW - 18, alignment: .top)
+                .cardPanel()
+                .padding(.horizontal, 9)
+                .contextMenu {
+                  Button("Remove from Library", role: .destructive) {
+                    if player.bookId == book.id { player.close() }
+                    store.removeBook(book.id)
+                  }
                 }
               }
             }
+            .padding(12)
+            .environment(\.coverWidth, grid.coverW)
           }
-          .padding()
         }
       }
     }
@@ -157,8 +209,6 @@ struct DiscoverView: View {
   @State private var busy = false
   @State private var importing: String? // shelf row id currently importing
 
-  private let columns = [GridItem(.adaptive(minimum: 130, maximum: 180), spacing: 16)]
-
   var body: some View {
     Group {
       if rows.isEmpty {
@@ -166,8 +216,10 @@ struct DiscoverView: View {
                                systemImage: "sparkles",
                                description: Text("Set your Goodreads user id in Settings, then reload."))
       } else {
-        ScrollView {
-          LazyVGrid(columns: columns, spacing: 20) {
+        GeometryReader { geo in
+          let grid = audibolaGrid(geo.size.width - 24)
+          ScrollView {
+            LazyVGrid(columns: grid.items, alignment: .leading, spacing: 18) {
             ForEach(rows) { row in
               Button {
                 Task { await importBook(row) }
@@ -176,24 +228,37 @@ struct DiscoverView: View {
                   ZStack {
                     CoverCell(poster: row.poster) {
                       VStack(spacing: 4) {
-                        Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(.secondary)
+                        Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(Theme.sub)
                         Text(row.title).font(.caption2).multilineTextAlignment(.center).padding(6).lineLimit(4)
+                          .foregroundStyle(Theme.text)
                       }
                     }
+                    .frame(width: grid.coverW)
                     if importing == row.id {
                       RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.55))
                       ProgressView().tint(audibolaViolet)
                     }
                   }
-                  Text(row.title).font(.callout).lineLimit(2)
-                  if !row.author.isEmpty { Text(row.author).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                  Text(row.title).font(.callout).lineLimit(2).foregroundStyle(Theme.text)
+                  if !row.author.isEmpty { Text(row.author).font(.caption).foregroundStyle(Theme.sub).lineLimit(1) }
+                  // Stars like the phone's shelf rows (Goodreads rating).
+                  if let s = row.stars, s > 0 {
+                    Label("\(s)", systemImage: "star.fill")
+                      .font(.caption2).foregroundStyle(Theme.warn)
+                      .labelStyle(.titleAndIcon)
+                  }
                 }
+                .frame(width: grid.cardW - 18, alignment: .top)
+                .cardPanel()
+                .padding(.horizontal, 9)
               }
               .buttonStyle(.plain)
               .disabled(importing != nil)
             }
+            }
+            .padding(12)
+            .environment(\.coverWidth, grid.coverW)
           }
-          .padding()
         }
       }
     }
@@ -258,15 +323,19 @@ struct SearchView: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        Image(systemName: "magnifyingglass").foregroundStyle(Theme.sub)
         TextField("Search audiobooks on Archive.org…", text: $query)
           .textFieldStyle(.plain)
           .font(.body)
+          .foregroundStyle(Theme.text)
           .onSubmit { Task { await run() } }
         if busy { ProgressView().controlSize(.small) }
       }
       .padding(10)
-      Divider()
+      .background(Theme.card)
+      .clipShape(RoundedRectangle(cornerRadius: 10))
+      .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 1))
+      .padding([.horizontal, .top], 12)
       if rows.isEmpty {
         ContentUnavailableView(searched ? "Nothing found" : "Search Archive.org",
                                systemImage: "magnifyingglass",
@@ -276,27 +345,30 @@ struct SearchView: View {
         List(rows) { row in
           HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-              Text(row.title).font(.body).lineLimit(1)
+              Text(row.title).font(.body).lineLimit(1).foregroundStyle(Theme.text)
               HStack(spacing: 6) {
-                if let a = row.author { Text(a).foregroundStyle(.secondary) }
-                Text("•").foregroundStyle(.tertiary)
-                Text(row.sizeText).foregroundStyle(.secondary)
-                Text("•").foregroundStyle(.tertiary)
-                Text(row.source).foregroundStyle(.secondary)
+                if let a = row.author { Text(a).foregroundStyle(Theme.sub) }
+                Text("•").foregroundStyle(Theme.dim)
+                Text(row.sizeText).foregroundStyle(Theme.sub)
+                Text("•").foregroundStyle(Theme.dim)
+                Text(row.source).foregroundStyle(Theme.sub)
               }
               .font(.caption)
             }
             Spacer()
             if row.cached {
-              // ⚡Instant: archive rows are always instantly streamable.
+              // ⚡Instant chip — phone's "Instant" pill.
               Label("Instant", systemImage: "bolt.fill")
                 .labelStyle(.titleAndIcon)
-                .font(.caption).foregroundStyle(.yellow)
+                .font(.caption).foregroundStyle(Theme.warn)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Theme.warn.opacity(0.14)))
             }
             Button {
               add(row)
             } label: {
               Image(systemName: libraryContains(row.id) ? "checkmark.circle.fill" : "plus.circle")
+                .foregroundStyle(libraryContains(row.id) ? Theme.good : audibolaViolet)
             }
             .buttonStyle(.borderless)
             .help(libraryContains(row.id) ? "In Library" : "Add to Library")
@@ -309,11 +381,21 @@ struct SearchView: View {
             .buttonStyle(.borderless)
             .foregroundStyle(audibolaViolet)
           }
-          .padding(.vertical, 2)
+          .padding(.vertical, 4)
+          .listRowBackground(
+            RoundedRectangle(cornerRadius: 10)
+              .fill(Theme.card)
+              .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 1))
+          )
         }
         .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
       }
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Theme.bg)
   }
 
   private func libraryContains(_ id: String) -> Bool { store.entry(id) != nil }
@@ -514,6 +596,7 @@ struct PlayerBar: View {
       Button { player.toggle() } label: {
         Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
           .font(.system(size: 28))
+          .foregroundStyle(audibolaViolet)
       }
       .buttonStyle(.borderless)
       Button { player.skip(30) } label: { Image(systemName: "goforward.30") }
@@ -534,6 +617,7 @@ struct PlayerBar: View {
           }
         )
         .disabled(player.duration <= 0)
+        .tint(audibolaViolet)
         HStack {
           Text(Self.time(player.position)).font(.caption2).foregroundStyle(.secondary)
           Spacer()
@@ -567,7 +651,10 @@ struct PlayerBar: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 8)
-    .background(.bar)
+    .background(
+      LinearGradient(colors: Theme.playerGradient, startPoint: .top, endPoint: .bottom)
+        .overlay(Rectangle().fill(Theme.border).frame(height: 1), alignment: .top)
+    )
   }
 
   static func time(_ t: Double) -> String {
