@@ -44,3 +44,4 @@ Thumbs.db
 
 # isolated local feature worktrees
 .worktrees/
+apps/mac/.build/

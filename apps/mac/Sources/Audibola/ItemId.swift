@@ -85,28 +85,32 @@ public enum ItemId {
 
   /// Decoded form of either prefix (decodeItemId in itemid.js).
   public struct Decoded {
-    public var archiveId: String?
-    public var name: String?
-    public var infohash: String?
-    public var magnet: String?
-    public var torrentUrl: String?
-    public var format: String?
-    public var bitrate: String?
-    public var size: Double?
-    public var detailUrl: String?
+    public var archiveId: String? = nil
+    public var name: String? = nil
+    public var infohash: String? = nil
+    public var magnet: String? = nil
+    public var torrentUrl: String? = nil
+    public var format: String? = nil
+    public var bitrate: String? = nil
+    public var size: Double? = nil
+    public var detailUrl: String? = nil
     public var legacyComic = false
+    public init() {}
   }
 
   public static func decode(_ id: String) -> Decoded? {
     if id.hasPrefix(arPrefix) {
       guard let data = B64.b64urlToBytes(String(id.dropFirst(arPrefix.count))),
             let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONDict,
-            let a = asStr(obj["a"]) else { return null }
-      return Decoded(archiveId: a, name: asStr(obj["n"]) ?? a)
+            let a = asStr(obj["a"]) else { return nil }
+      var d = Decoded()
+      d.archiveId = a
+      d.name = asStr(obj["n"]) ?? a
+      return d
     }
     guard id.hasPrefix(idPrefix),
           let data = B64.b64urlToBytes(String(id.dropFirst(idPrefix.count))),
-          let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONDict else { return null }
+          let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONDict else { return nil }
     var d = Decoded()
     d.infohash = asStr(obj["h"])
     d.magnet = asStr(obj["m"])

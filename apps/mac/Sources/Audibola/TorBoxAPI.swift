@@ -254,7 +254,7 @@ enum TorBox {
   /// requestdl returns the stream URL as json.data. NOTE: JS calls tb() with
   /// apiKey = null — the token travels in the query string, no Bearer header.
   private static func requestDownloadLink(_ apiKey: String, _ torrentId: String, _ fileId: String) async throws -> String {
-    let json = try await tb("/torrents/requestdl", null, query: [
+    let json = try await tb("/torrents/requestdl", nil, query: [
       ("token", apiKey), ("torrent_id", torrentId), ("file_id", fileId), ("redirect", "false"),
     ])
     guard (json["success"] as? Bool) == true, let url = asStr(json["data"]) else {
@@ -291,7 +291,8 @@ enum TorBox {
         torrent = copy
       } else {
         // JS short-circuits: `hash && (await checkCachedOne(...))`
-        let cachedOne = hash.map { ((try? await checkCachedOne(apiKey, $0)) ?? false) } ?? false
+        var cachedOne = false
+        if let hash { cachedOne = (try? await checkCachedOne(apiKey, hash)) ?? false }
         if !cachedOne { torrent = copy }
       }
     }
@@ -317,7 +318,11 @@ enum TorBox {
     guard let torrent else {
       return ResolveResult(ready: false, status: "Queued on TorBox. Try again shortly.", files: [])
     }
-    hash = asStr(torrent["hash"]) ?? hash
+    hash = { () -> String in
+      // JS: (torrent.hash || hash || "").toLowerCase() — empty falls through.
+      let th = (asStr(torrent["hash"]) ?? "").isEmpty ? nil : asStr(torrent["hash"])
+      return (th ?? hash ?? "").lowercased()
+    }()
 
     if !filesReady(torrent) {
       return ResolveResult(ready: false, status: waitingStatus(torrent), files: [])

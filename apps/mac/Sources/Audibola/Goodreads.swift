@@ -70,7 +70,7 @@ public enum Goodreads {
       guard d != 0, let u = UnicodeScalar(d) else { return " " }
       return String(Character(u))
     }
-    out = out.split { Character($0).isWhitespace }.joined(separator: " ")
+    out = out.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     return out.trimmingCharacters(in: .whitespaces)
   }
 
@@ -124,7 +124,7 @@ public enum Goodreads {
       let tailEnd = min(i + 40, chars.count)
       let tail = String(chars[tailStart..<tailEnd])
       if let m = (try! RX("^\\s*\\+?=\\s*'")).first(tail), let r = Range(m.range, in: tail) {
-        pos = i + 1 + r.count - 1
+        pos = i + (RX.g(m, tail, 0) ?? "").count // JS: i + 1 + m[0].length - 1
       }
     }
     if out.isEmpty { return nil }
@@ -193,6 +193,22 @@ public enum Goodreads {
     return out
   }
 
+  /// Map one parsed shelf book to the engine-shaped Discover row (extracted
+  /// from latestFromGoodreads so the mapping is unit-testable).
+  public static func row(from b: GrBook) -> GoodreadsRow {
+    var search = b.title
+    if !b.author.isEmpty {
+      // first author only: split on /\s*&\s*|\s+and\s+/
+      let firstAuthor = (try! RX("\\s*&\\s*|\\s+and\\s+")).split(b.author).first?
+        .trimmingCharacters(in: .whitespaces) ?? ""
+      search += " \(firstAuthor)"
+    }
+    search = search.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      .trimmingCharacters(in: .whitespaces)
+    return GoodreadsRow(title: b.title, author: b.author, poster: b.poster,
+                        grBookId: b.grBookId, stars: b.stars, search: search)
+  }
+
   /// latestFromGoodreads — one polite request → Discover rows. Throws the same
   /// user-facing errors as the RN app (grUnset / grShape).
   public static func latest(userId: String?, shelf: String = "to-read", count: Int = 40) async throws -> [GoodreadsRow] {
@@ -208,18 +224,6 @@ public enum Goodreads {
     guard let parsed = parseWidget(html) else {
       throw APIError.http(0, "Goodreads answered something unexpected — the shelf widget may have changed.")
     }
-    return parsed.map { b in
-      var search = b.title
-      if !b.author.isEmpty {
-        // first author only: split on /\s*&\s*|\s+and\s+/
-        let firstAuthor = (try! RX("\\s*&\\s*|\\s+and\\s+")).split(b.author).first?
-          .trimmingCharacters(in: .whitespaces) ?? ""
-        search += " \(firstAuthor)"
-      }
-      search = search.split { Character($0).isWhitespace }.joined(separator: " ")
-        .trimmingCharacters(in: .whitespaces)
-      return GoodreadsRow(title: b.title, author: b.author, poster: b.poster,
-                          grBookId: b.grBookId, stars: b.stars, search: search)
-    }
+    return parsed.map(row(from:))
   }
 }

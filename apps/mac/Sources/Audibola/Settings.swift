@@ -53,7 +53,7 @@ public final class Settings {
     set { d.set(newValue, forKey: kAutoSync) }
   }
   public var lastSyncAt: Int64 {
-    get { d.object(forKey: kLastSyncAt) == nil ? 0 : d.int64(forKey: kLastSyncAt) }
+    get { Int64(exactly: d.object(forKey: kLastSyncAt) as? Int ?? 0) ?? 0 }
     set { d.set(newValue, forKey: kLastSyncAt) }
   }
 }

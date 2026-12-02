@@ -13,7 +13,7 @@ public func parseNameParts(_ raw: String?) -> (title: String, author: String?) {
   s = narratedRe.replace(s) { _, _ in " "}
   s = noiseRe.replace(s) { _, _ in " " }
   s = underscoreRe.replace(s) { _, _ in " " }
-  s = s.split { Character($0).isWhitespace }.joined(separator: " ")
+  s = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     .trimmingCharacters(in: .whitespaces)
   let parts = dividerRe.split(s).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
   if parts.count >= 2 {
@@ -39,7 +39,7 @@ public func prettyName(_ raw: String?) -> String {
   var s = (raw ?? "")
   s = prettyBracketRe.replace(s) { _, _ in "" }
   s = prettyAbridgedRe.replace(s) { _, _ in "" }
-  return s.split { Character($0).isWhitespace }.joined(separator: " ")
+  return s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     .trimmingCharacters(in: .whitespaces)
 }
 

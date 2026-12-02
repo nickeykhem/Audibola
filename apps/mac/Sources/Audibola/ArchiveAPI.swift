@@ -67,7 +67,7 @@ public enum ArchiveAPI {
       }
     }
     // \s+ → " " then trim (JS regex \s includes tabs/newlines).
-    return out.split { Character($0).isWhitespace }.joined(separator: " ")
+    return out.split(whereSeparator: \.isWhitespace).joined(separator: " ")
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
@@ -145,10 +145,17 @@ public enum ArchiveAPI {
   /// audio files (a single-file M4B wins over loose chapters), natural-sort,
   /// build direct stream URLs. nil when the item holds no playable audio.
   public static func expand(_ seed: ArchiveSeed) async -> ArchiveItem? {
-    if let cached = metaCache.get(seed.identifier) {
-      // Cached (possibly negative): JS caches null after a failed fetch too.
-      guard let meta = cached, let files = asArray(meta["files"]), !files.isEmpty else { return nil }
+    // TTLCache<JSONDict?>: get() is (JSONDict?)?? — outer = present in cache,
+    // inner = stored value (nil = negative hit).
+    switch metaCache.get(seed.identifier) {
+    case let .some(.some(value)) where value != nil:
+      let meta = value!
+      guard let files = asArray(meta["files"]), !files.isEmpty else { return nil }
       return rebuildItem(seed, meta)
+    case .some(.some):
+      return nil // negative cache hit — JS caches null after a failed fetch too
+    default:
+      break // miss, fetch below
     }
     var json: JSONDict? = nil
     do {
@@ -197,9 +204,10 @@ public enum ArchiveAPI {
     while scope < scopes.count && seeds.count < 8 {
       guard let p = searchParams(query, page: page, scopeIdx: scope) else { return [] }
       var json: JSONDict?
-      if let cached = searchCache.get(p.url) {
-        json = cached
-      } else {
+      switch searchCache.get(p.url) {
+      case let .some(.some(v)):
+        json = v ?? nil // negative hit → nil, same as a failed fetch
+      default:
         var fetched: JSONDict? = nil
         do { fetched = try await fetchJSON(p.url) } catch { fetched = nil }
         searchCache.set(p.url, fetched)

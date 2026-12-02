@@ -1,0 +1,579 @@
+// Views.swift — the four screens + the bottom player bar. Dark theme, violet
+// accent #8B5CF6, NavigationSplitView sidebar (per the app spec).
+import SwiftUI
+
+let audibolaViolet = Color(red: 0x8B / 255.0, green: 0x5C / 255.0, blue: 0xF6 / 255.0)
+
+enum Tab: String, CaseIterable, Identifiable {
+  case library = "Library"
+  case discover = "Discover"
+  case search = "Search"
+  case settings = "Settings"
+  var id: String { rawValue }
+  var icon: String {
+    switch self {
+    case .library: return "books.vertical"
+    case .discover: return "sparkles"
+    case .search: return "magnifyingglass"
+    case .settings: return "gearshape"
+    }
+  }
+}
+
+struct RootView: View {
+  @Environment(LibraryStore.self) private var store
+  @Environment(PlayerModel.self) private var player
+  @State private var tab: Tab? = .library
+
+  var body: some View {
+    @Bindable var store = store
+    NavigationSplitView {
+      List(Tab.allCases, selection: $tab) { t in
+        Label(t.rawValue, systemImage: t.icon).tag(t)
+      }
+      .navigationSplitViewColumnWidth(min: 150, ideal: 175)
+    } detail: {
+      detail
+        .navigationTitle(tab?.rawValue ?? "Audibola")
+        .frame(minWidth: 640, minHeight: 420)
+    }
+    .tint(audibolaViolet)
+    .preferredColorScheme(.dark)
+    .alert("Audibola", isPresented: Binding(
+      get: { store.lastError != nil },
+      set: { if !$0 { store.lastError = nil } })
+    ) {
+      Button("OK") { store.lastError = nil }
+    } message: {
+      Text(store.lastError ?? "")
+    }
+    .safeAreaInset(edge: .bottom) {
+      if player.bookId != nil { PlayerBar() }
+    }
+  }
+
+  @ViewBuilder private var detail: some View {
+    switch tab {
+    case .library: LibraryView()
+    case .discover: DiscoverView()
+    case .search: SearchView()
+    case .settings: SettingsView()
+    case nil: LibraryView()
+    }
+  }
+}
+
+// MARK: - Cover cell
+
+struct CoverCell<Content: View>: View {
+  var poster: String?
+  @ViewBuilder var fallback: Content
+
+  var body: some View {
+    Group {
+      if let s = poster, let url = URL(string: s) {
+        AsyncImage(url: url) { img in
+          img.resizable().scaledToFill()
+        } placeholder: {
+          Color.white.opacity(0.06)
+        }
+      } else {
+        ZStack {
+          Color.white.opacity(0.06)
+          fallback
+        }
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+    .clipShape(RoundedRectangle(cornerRadius: 8))
+    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.08)))
+  }
+}
+
+// MARK: - Library
+
+struct LibraryView: View {
+  @Environment(LibraryStore.self) private var store
+  @Environment(PlayerModel.self) private var player
+
+  private let columns = [GridItem(.adaptive(minimum: 130, maximum: 180), spacing: 16)]
+
+  var body: some View {
+    let books = store.summaries()
+    Group {
+      if books.isEmpty {
+        ContentUnavailableView("Your library is empty",
+                               systemImage: "books.vertical",
+                               description: Text("Import books from Discover or add them from Search."))
+      } else {
+        ScrollView {
+          LazyVGrid(columns: columns, spacing: 20) {
+            ForEach(books) { book in
+              VStack(alignment: .leading, spacing: 6) {
+                Button {
+                  Task { await store.play(id: book.id) }
+                } label: {
+                  CoverCell(poster: book.poster) {
+                    Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(.secondary)
+                  }
+                  .overlay(alignment: .topTrailing) {
+                    if book.finished {
+                      Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(.green).padding(4)
+                    }
+                  }
+                }
+                .buttonStyle(.plain)
+                Text(book.title).font(.callout).lineLimit(2)
+                if let a = book.author { Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if book.duration > 0 && !book.finished {
+                  // Thin progress bar (spec).
+                  ProgressView(value: min(book.position / book.duration, 1))
+                    .controlSize(.mini).tint(audibolaViolet)
+                }
+              }
+              .contextMenu {
+                Button("Remove from Library", role: .destructive) {
+                  if player.bookId == book.id { player.close() }
+                  store.removeBook(book.id)
+                }
+              }
+            }
+          }
+          .padding()
+        }
+      }
+    }
+    .onAppear { store.load() }
+  }
+}
+
+// MARK: - Discover (Goodreads shelf)
+
+struct DiscoverView: View {
+  @Environment(LibraryStore.self) private var store
+  @State private var rows: [GoodreadsRow] = []
+  @State private var busy = false
+  @State private var importing: String? // shelf row id currently importing
+
+  private let columns = [GridItem(.adaptive(minimum: 130, maximum: 180), spacing: 16)]
+
+  var body: some View {
+    Group {
+      if rows.isEmpty {
+        ContentUnavailableView("Goodreads shelf is empty",
+                               systemImage: "sparkles",
+                               description: Text("Set your Goodreads user id in Settings, then reload."))
+      } else {
+        ScrollView {
+          LazyVGrid(columns: columns, spacing: 20) {
+            ForEach(rows) { row in
+              Button {
+                Task { await importBook(row) }
+              } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                  ZStack {
+                    CoverCell(poster: row.poster) {
+                      VStack(spacing: 4) {
+                        Image(systemName: "book.closed").font(.largeTitle).foregroundStyle(.secondary)
+                        Text(row.title).font(.caption2).multilineTextAlignment(.center).padding(6).lineLimit(4)
+                      }
+                    }
+                    if importing == row.id {
+                      RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.55))
+                      ProgressView().tint(audibolaViolet)
+                    }
+                  }
+                  Text(row.title).font(.callout).lineLimit(2)
+                  if !row.author.isEmpty { Text(row.author).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                }
+              }
+              .buttonStyle(.plain)
+              .disabled(importing != nil)
+            }
+          }
+          .padding()
+        }
+      }
+    }
+    .toolbar {
+      Button {
+        Task { await load() }
+      } label: {
+        Image(systemName: busy ? "hourglass" : "arrow.clockwise")
+      }
+      .disabled(busy)
+    }
+    .task { if rows.isEmpty { await load() } }
+  }
+
+  @MainActor
+  private func load() async {
+    busy = true
+    defer { busy = false }
+    do {
+      rows = try await Engine.shelf(userId: Settings.shared.grUser, shelf: Settings.shared.grShelf)
+    } catch {
+      store.lastError = error.localizedDescription
+    }
+  }
+
+  /// Shelf tap = import: search Archive.org for "<title> <author>" (the phone
+  /// runs the same string through its search), take the best playable hit,
+  /// add it to the library and start playing it.
+  @MainActor
+  private func importBook(_ row: GoodreadsRow) async {
+    importing = row.id
+    defer { importing = nil }
+    do {
+      let items = try await Engine.search(row.search)
+      guard let best = items.first else {
+        store.lastError = "Nothing playable found on Archive.org for “\(row.title)”."
+        return
+      }
+      // Same shape as a phone import (importLink → library entry, files: []).
+      var entry: JSONDict = ["id": best.id, "title": best.title, "files": [Any]()]
+      if let a = best.author ?? (row.author.isEmpty ? nil : row.author) { entry["author"] = a }
+      if let p = row.poster { entry["poster"] = p }
+      if let f = best.format { entry["format"] = f }
+      store.upsert(entry)
+      await store.play(id: best.id)
+    } catch {
+      store.lastError = error.localizedDescription
+    }
+  }
+}
+
+// MARK: - Search (Archive.org)
+
+struct SearchView: View {
+  @Environment(LibraryStore.self) private var store
+  @Environment(PlayerModel.self) private var player
+  @State private var query = ""
+  @State private var rows: [SearchRow] = []
+  @State private var busy = false
+  @State private var searched = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("Search audiobooks on Archive.org…", text: $query)
+          .textFieldStyle(.plain)
+          .font(.body)
+          .onSubmit { Task { await run() } }
+        if busy { ProgressView().controlSize(.small) }
+      }
+      .padding(10)
+      Divider()
+      if rows.isEmpty {
+        ContentUnavailableView(searched ? "Nothing found" : "Search Archive.org",
+                               systemImage: "magnifyingglass",
+                               description: Text("Results stream directly — no TorBox key needed."))
+          .frame(maxHeight: .infinity)
+      } else {
+        List(rows) { row in
+          HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(row.title).font(.body).lineLimit(1)
+              HStack(spacing: 6) {
+                if let a = row.author { Text(a).foregroundStyle(.secondary) }
+                Text("•").foregroundStyle(.tertiary)
+                Text(row.sizeText).foregroundStyle(.secondary)
+                Text("•").foregroundStyle(.tertiary)
+                Text(row.source).foregroundStyle(.secondary)
+              }
+              .font(.caption)
+            }
+            Spacer()
+            if row.cached {
+              // ⚡Instant: archive rows are always instantly streamable.
+              Label("Instant", systemImage: "bolt.fill")
+                .labelStyle(.titleAndIcon)
+                .font(.caption).foregroundStyle(.yellow)
+            }
+            Button {
+              add(row)
+            } label: {
+              Image(systemName: libraryContains(row.id) ? "checkmark.circle.fill" : "plus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(libraryContains(row.id) ? "In Library" : "Add to Library")
+            Button {
+              Task { await play(row) }
+            } label: {
+              Image(systemName: player.bookId == row.id && player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                .font(.title2)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(audibolaViolet)
+          }
+          .padding(.vertical, 2)
+        }
+        .scrollContentBackground(.hidden)
+      }
+    }
+  }
+
+  private func libraryContains(_ id: String) -> Bool { store.entry(id) != nil }
+
+  private func add(_ row: SearchRow) {
+    store.ensureEntry(id: row.id, title: row.title, author: row.author, poster: row.poster, format: row.format)
+  }
+
+  @MainActor
+  private func play(_ row: SearchRow) async {
+    add(row) // checkpoints need a library entry (library.js semantics)
+    await store.play(id: row.id)
+  }
+
+  @MainActor
+  private func run() async {
+    let q = query.trimmingCharacters(in: .whitespaces)
+    guard !q.isEmpty else { return }
+    busy = true
+    searched = true
+    defer { busy = false }
+    do {
+      rows = try await Engine.search(q)
+    } catch {
+      rows = []
+      store.lastError = error.localizedDescription
+    }
+  }
+}
+
+// MARK: - Settings
+
+struct SettingsView: View {
+  @Environment(LibraryStore.self) private var store
+  @State private var settings = Settings.shared
+  @State private var torboxKey = ""
+  @State private var syncSecret = ""
+  @State private var grUser = ""
+  @State private var torboxTestResult: String?
+  @State private var testing = false
+  @State private var syncing = false
+  @State private var syncMessage: String?
+  @State private var checkingUpdate = false
+  @State private var updateResult: GitHubRelease?
+  @State private var updateError: String?
+
+  static let version = "4.8.4" // spec: hardcoded display version
+
+  var body: some View {
+    Form {
+      Section("Connection") {
+        HStack {
+          SecureField("TorBox API key", text: $torboxKey)
+          Button(testing ? "Testing…" : "Test") { Task { await testTorbox() } }
+            .disabled(testing || torboxKey.isEmpty)
+        }
+        if let r = torboxTestResult {
+          Text(r).font(.caption).foregroundStyle(torboxTestResult?.hasPrefix("✓") == true ? .green : .orange)
+        }
+        Toggle("Instant-only search (hide uncached torrents)", isOn: Binding(
+          get: { settings.instantOnly }, set: { settings.instantOnly = $0 }))
+      }
+      Section("Goodreads") {
+        TextField("Goodreads user id", text: $grUser, prompt: Text("41427358"))
+          .frame(maxWidth: 260)
+          .onSubmit { settings.grUser = grUser.trimmingCharacters(in: .whitespaces) }
+        LabeledContent("Shelf") { Text(settings.grShelf) }
+      }
+      Section("Sync") {
+        HStack {
+          SecureField("Sync secret (8+ characters)", text: $syncSecret)
+          Button("Save") {
+            settings.syncSecret = syncSecret
+            syncSecret = settings.syncSecret // show trimmed/stored value
+          }
+        }
+        Toggle("Auto-sync on launch", isOn: Binding(
+          get: { settings.autoSyncAtLaunch }, set: { settings.autoSyncAtLaunch = $0 }))
+        HStack {
+          Button(syncing ? "Syncing…" : "Sync now") { Task { await syncNow() } }
+            .disabled(syncing)
+          if let m = syncMessage { Text(m).font(.caption).foregroundStyle(.secondary) }
+          else if settings.lastSyncAt > 0 {
+            Text("Last sync: \(Self.stamp(settings.lastSyncAt))")
+              .font(.caption).foregroundStyle(.secondary)
+          }
+        }
+      }
+      Section("About") {
+        HStack {
+          LabeledContent("Version", value: Self.version)
+          Spacer()
+          Button(checkingUpdate ? "Checking…" : "Check for update") { Task { await checkUpdate() } }
+            .disabled(checkingUpdate)
+        }
+        if let u = updateResult {
+          HStack {
+            Text("Latest release: \(u.tag_name)")
+              .foregroundStyle(u.tag_name == "v\(Self.version)" || u.tag_name == Self.version ? Color.green : Color.yellow)
+            Button("Open release") {
+              if let url = URL(string: u.html_url) { NSWorkspace.shared.open(url) }
+            }
+          }
+        }
+        if let e = updateError { Text(e).font(.caption).foregroundStyle(.orange) }
+      }
+    }
+    .formStyle(.grouped)
+    .frame(maxWidth: 640, alignment: .leading)
+    .onAppear {
+      torboxKey = settings.torboxKey
+      syncSecret = settings.syncSecret
+      grUser = settings.grUser
+    }
+  }
+
+  static func stamp(_ ms: Int64) -> String {
+    let d = Date(timeIntervalSince1970: Double(ms) / 1000)
+    let f = DateFormatter()
+    f.dateStyle = .medium
+    f.timeStyle = .short
+    return f.string(from: d)
+  }
+
+  @MainActor private func testTorbox() async {
+    testing = true
+    settings.torboxKey = torboxKey
+    let ok = await TorBox.validateKey(settings.torboxKey)
+    torboxTestResult = ok ? "✓ Key works" : "✗ TorBox rejected the key"
+    testing = false
+  }
+
+  @MainActor private func syncNow() async {
+    syncing = true
+    syncMessage = nil
+    do {
+      let r = try await SyncClient.syncNow(store: store)
+      syncMessage = "+\(r.added) ~\(r.updated) · elsewhere \(r.elsewhere)"
+    } catch {
+      syncMessage = error.localizedDescription
+    }
+    syncing = false
+  }
+
+  @MainActor private func checkUpdate() async {
+    checkingUpdate = true
+    updateError = nil
+    do {
+      updateResult = try await GitHub.latestRelease()
+    } catch {
+      updateError = "Update check failed: \(error.localizedDescription)"
+    }
+    checkingUpdate = false
+  }
+}
+
+// MARK: - GitHub releases (releaseAlerts.js / github.js on the phone)
+
+struct GitHubRelease: Decodable {
+  let tag_name: String
+  let html_url: String
+  enum CodingKeys: String, CodingKey { case tag_name, html_url }
+}
+
+enum GitHub {
+  static func latestRelease() async throws -> GitHubRelease {
+    var req = URLRequest(url: URL(string: "https://api.github.com/repos/nickeykhem/Audibola/releases/latest")!)
+    req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    let (data, _) = try await httpClient.data(for: req)
+    guard let rel = try? JSONDecoder().decode(GitHubRelease.self, from: data) else {
+      throw APIError.notJSON
+    }
+    return rel
+  }
+}
+
+// MARK: - Player bar
+
+struct PlayerBar: View {
+  @Environment(PlayerModel.self) private var player
+  @State private var scrubValue = 0.0
+
+  var body: some View {
+    HStack(spacing: 12) {
+      CoverCell(poster: player.poster) {
+        Image(systemName: "book.closed").foregroundStyle(.secondary)
+      }
+      .frame(width: 44)
+
+      VStack(alignment: .leading, spacing: 2) {
+        Text(player.title).font(.callout).lineLimit(1)
+        if let a = player.author { Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+      }
+      .frame(width: 160, alignment: .leading)
+
+      Button { player.skip(-30) } label: { Image(systemName: "gobackward.30") }
+        .buttonStyle(.borderless).help("Back 30 s")
+      Button { player.toggle() } label: {
+        Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+          .font(.system(size: 28))
+      }
+      .buttonStyle(.borderless)
+      Button { player.skip(30) } label: { Image(systemName: "goforward.30") }
+        .buttonStyle(.borderless).help("Forward 30 s")
+
+      // Seek slider: whole-position across the current part (the Mac keeps
+      // the bar simple; multi-part books advance automatically).
+      VStack(spacing: 0) {
+        Slider(
+          value: Binding(
+            get: { player.position },
+            set: { player.seek(to: $0) }
+          ),
+          in: 0...max(player.duration, 0.01),
+          onEditingChanged: { started in
+            player.isScrubbing = started
+            if !started { player.seek(to: player.position) }
+          }
+        )
+        .disabled(player.duration <= 0)
+        HStack {
+          Text(Self.time(player.position)).font(.caption2).foregroundStyle(.secondary)
+          Spacer()
+          Text(Self.time(player.duration)).font(.caption2).foregroundStyle(.secondary)
+        }
+      }
+      .frame(minWidth: 200)
+
+      // Speed menu — 0.8 … 2.0 (settings.js SPEED_OPTIONS).
+      Menu {
+        ForEach([0.8, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0], id: \.self) { s in
+          Button {
+            player.setSpeed(s)
+          } label: {
+            if abs(player.speed - s) < 0.001 {
+              Label("\(s, specifier: "%g")×", systemImage: "checkmark")
+            } else {
+              Text("\(s, specifier: "%g")×")
+            }
+          }
+        }
+      } label: {
+        Text("\(player.speed, specifier: "%g")×")
+          .frame(width: 40)
+      }
+      .menuStyle(.borderlessButton)
+      .frame(width: 56)
+
+      Button { player.close() } label: { Image(systemName: "xmark.circle") }
+        .buttonStyle(.borderless).help("Close player")
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 8)
+    .background(.bar)
+  }
+
+  static func time(_ t: Double) -> String {
+    guard t.isFinite, t >= 0 else { return "0:00" }
+    let s = Int(t)
+    if s >= 3600 { return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60) }
+    return String(format: "%d:%02d", s / 60, s % 60)
+  }
+}

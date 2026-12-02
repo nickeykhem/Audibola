@@ -68,19 +68,21 @@ func pLimit<T: Sendable>(_ limit: Int, _ ops: [() async throws -> T]) async -> [
   await withTaskGroup(of: (Int, T?).self) { group in
     var results = [T?](repeating: nil, count: ops.count)
     var next = 0
-    func enqueue() {
-      guard next < ops.count, group.childTaskCount < limit else { return }
+    var inflight = 0
+    func spawn() {
       let i = next
       next += 1
+      inflight += 1
       let op = ops[i]
       group.addTask {
         do { return (i, try await op()) } catch { return (i, nil) } // pLimit here: failures become nil (allSettled semantics)
       }
     }
-    for _ in 0..<limit { enqueue() }
+    while next < ops.count && inflight < limit { spawn() }
     for await (i, v) in group {
       results[i] = v
-      enqueue()
+      inflight -= 1
+      if next < ops.count { spawn() }
     }
     return results
   }
@@ -101,7 +103,15 @@ struct RX {
     re.matches(in: s, range: NSRange(s.startIndex..., in: s))
   }
   func split(_ s: String) -> [String] {
-    re.split(in: s, range: NSRange(s.startIndex..., in: s)).map { String(s[$0]) }
+    var parts: [String] = []
+    var last = s.startIndex
+    for m in all(s) {
+      guard let r = Range(m.range, in: s) else { continue }
+      parts.append(String(s[last..<r.lowerBound]))
+      last = r.upperBound
+    }
+    parts.append(String(s[last...]))
+    return parts
   }
   static func g(_ m: NSTextCheckingResult, _ s: String, _ i: Int) -> String? {
     guard let r = Range(m.range(at: i), in: s) else { return nil }
