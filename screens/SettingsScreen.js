@@ -153,7 +153,7 @@ export default function SettingsScreen({ nav }) {
     setSyncUi((s) => ({ ...s, busy: true, status: null }));
     try {
       const r = await syncNow();
-      setSyncUi((s) => ({ ...s, busy: false, status: `Synced — ${r.added} new, ${r.updated} updated.`, lastSyncAt: r.at }));
+      setSyncUi((s) => ({ ...s, busy: false, status: `Synced — ${r.added} new, ${r.updated} updated${r.elsewhere ? ` · ${r.elsewhere} on TorBox to fetch` : ""}.`, lastSyncAt: r.at }));
     } catch (e) {
       setSyncUi((s) => ({ ...s, busy: false, status: e.message || "Sync failed." }));
     }

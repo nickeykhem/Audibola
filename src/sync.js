@@ -21,6 +21,9 @@ import { buildBackup, restoreBackup } from "./backup";
 import { getLibrary } from "./library";
 import { startDownload } from "./downloads";
 import { getStreams } from "./api";
+import { getTorboxKey } from "./solo/settings";
+import { listAccountHashes } from "./solo/torbox";
+import { decodeItemId } from "./solo/itemid";
 
 export const SYNC_URL = "https://audibola-sync.netlify.app/.netlify/functions/sync";
 
@@ -115,18 +118,42 @@ export async function syncNow() {
   const at = Date.now();
   await AsyncStorage.setItem(STATE_KEY, JSON.stringify({ lastSyncAt: at }));
 
-  // Remember what the other device keeps offline, and optionally fetch it.
+  // "Downloaded elsewhere" is read from the TorBox ACCOUNT, not just the other
+  // device's snapshot: every shared account keeps one download ledger, so any
+  // library book whose info-hash already sits in that ledger is a quiet fetch
+  // away — whoever added it, however stale the backup docs are. The remote
+  // downloads array remains as a hint for ids the ledger can't see (e.g. the
+  // other device downloaded a file we haven't even got metadata for yet).
+  const accountHashes = await loadAccountHashes();
   const lib = await getLibrary();
-  const downloadedHere = new Set(Object.keys(lib).filter((id) => lib[id] && lib[id].downloaded));
-  const elsewhere = remoteDownloads.filter((id) => typeof id === "string" && !downloadedHere.has(id));
-  if (remoteDownloads.length) {
-    const known = new Set([...(await getElsewhere()), ...remoteDownloads]);
+  const elsewhere = [];
+  for (const id of Object.keys(lib)) {
+    const entry = lib[id];
+    if (!entry || entry.downloaded) continue;
+    if (remoteDownloads.includes(id)) { elsewhere.push(id); continue; }
+    const d = decodeItemId(id);
+    if (d && d.infohash && accountHashes.has(String(d.infohash).toLowerCase())) elsewhere.push(id);
+  }
+  if (elsewhere.length) {
+    const known = new Set([...(await getElsewhere()), ...elsewhere]);
     await AsyncStorage.setItem(ELSEWHERE_KEY, JSON.stringify([...known]));
   }
   const opts = await getSyncOpts();
   if (opts.autoDownload && elsewhere.length) fetchElsewhere(elsewhere).catch(() => { });
 
-  return { added, updated, at };
+  return { added, updated, at, elsewhere: elsewhere.length };
+}
+
+// Best-effort: without the TorBox key (or with TorBox down) sync still works —
+// the account ledger just contributes nothing this round.
+async function loadAccountHashes() {
+  try {
+    const key = await getTorboxKey();
+    if (!key) return new Set();
+    return await listAccountHashes(key);
+  } catch (_) {
+    return new Set();
+  }
 }
 
 // Quietly pull books the other device has downloaded. Sequential — polite to

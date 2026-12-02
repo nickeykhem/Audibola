@@ -77,6 +77,21 @@ export async function checkCachedMany(apiKey, hashes) {
   return cached;
 }
 
+// The set of info-hashes already inside the TorBox account — the shared
+// download ledger every device on the account can see. Paginates /downloads/
+// until a short page (or a safety cap); lowercase hex, always.
+export async function listAccountHashes(apiKey, { maxPages = 10 } = {}) {
+  const hashes = new Set();
+  if (!apiKey) return hashes;
+  for (let page = 1; page <= maxPages; page++) {
+    const json = await tb("/downloads/", apiKey, { query: { page, limit: 100 } });
+    const torrents = (json && json.data && json.data.torrents) || [];
+    for (const t of torrents) if (t && t.info_hash) hashes.add(String(t.info_hash).toLowerCase());
+    if (torrents.length < 100) break;
+  }
+  return hashes;
+}
+
 export async function validateKey(apiKey) {
   try {
     const json = await tb("/torrents/mylist", apiKey, { query: { limit: 1, bypass_cache: "false" } });

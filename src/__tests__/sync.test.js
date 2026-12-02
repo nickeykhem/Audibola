@@ -146,3 +146,49 @@ test("opts default to off and round-trip", async () => {
   expect(next).toEqual({ atLaunch: true, autoDownload: false });
   expect(await getSyncSecret()).toBe(SECRET);
 });
+
+// --- TorBox account ledger (4.8.1) -------------------------------------
+
+test("ledger: an undownloaded library book already in the TorBox account counts as elsewhere", async () => {
+  const HASH = "a".repeat(39) + "f";
+  const id = require("../solo/itemid").encodeItemId({ infohash: HASH, name: "Ledger Book" });
+  await upsertBook({ id, title: "Ledger Book" });
+  await require("../solo/settings").saveTorboxKey("tb-ledger-key");
+  global.fetch = jest.fn(async (url, init) => {
+    if (String(url).includes("torbox.app"))
+      return { ok: true, status: 200, json: async () => ({ success: true, data: { torrents: [{ info_hash: HASH.toUpperCase() }] } }) };
+    if (init && init.method === "PUT") return { ok: true, status: 200 };
+    return { ok: true, status: 200, json: async () => ({ doc: { format: "bustaudio-backup", version: 2, books: [], listening: {}, listeningBooks: {}, settings: {}, downloads: [] } }) };
+  });
+  const r = await syncNow();
+  expect(r.elsewhere).toBe(1);
+  expect(await getElsewhere()).toContain(id);
+});
+
+test("ledger: a book downloaded on THIS device is never 'elsewhere'", async () => {
+  const HASH = "b".repeat(40);
+  const id = require("../solo/itemid").encodeItemId({ infohash: HASH, name: "Mine" });
+  await upsertBook({ id, title: "Mine", downloaded: { files: ["f"], bytesTotal: 1, bytesDone: 1, doneAt: 1, filename: "f" } });
+  await require("../solo/settings").saveTorboxKey("tb-ledger-key");
+  global.fetch = jest.fn(async (url, init) => {
+    if (String(url).includes("torbox.app"))
+      return { ok: true, status: 200, json: async () => ({ success: true, data: { torrents: [{ info_hash: HASH }] } }) };
+    if (init && init.method === "PUT") return { ok: true, status: 200 };
+    return { ok: true, status: 200, json: async () => ({ doc: { format: "bustaudio-backup", version: 2, books: [], listening: {}, listeningBooks: {}, settings: {}, downloads: [] } }) };
+  });
+  const r = await syncNow();
+  expect(r.elsewhere).toBe(0);
+});
+
+test("listAccountHashes paginates until a short page and lowercases", async () => {
+  const full = Array.from({ length: 100 }, (_, i) => ({ info_hash: `00000000000000000000000000000000000000${String(i).padStart(2, "0")}AA` }));
+  global.fetch = jest.fn(async (url) => {
+    const u = String(url);
+    if (u.includes("page=2")) return { ok: true, json: async () => ({ success: true, data: { torrents: [{ info_hash: "DEADBEEF" }] } }) };
+    return { ok: true, json: async () => ({ success: true, data: { torrents: full } }) };
+  });
+  const hashes = await require("../solo/torbox").listAccountHashes("k");
+  expect(hashes.size).toBe(101);
+  expect(hashes.has("deadbeef")).toBe(true);
+  expect(global.fetch).toHaveBeenCalledTimes(2);
+});
