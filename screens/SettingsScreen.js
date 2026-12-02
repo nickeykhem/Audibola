@@ -19,6 +19,14 @@ import { freeDownload } from "../src/freeDownload";
 import { clearDownloadFlags } from "../src/library";
 import { useScreenPad } from "../src/layout";
 import { buildBackup, restoreBackup } from "../src/backup";
+import {
+  getSyncSecret,
+  setSyncSecret,
+  getSyncOpts,
+  setSyncOpts,
+  getSyncState,
+  syncNow,
+} from "../src/sync";
 import { Sheet, CoverArt } from "../src/ui";
 import { WhatsNewSheet } from "../src/components/WhatsNewSheet";
 import { notificationsAllowed } from "../src/notify";
@@ -44,6 +52,10 @@ export default function SettingsScreen({ nav }) {
   const [checking, setChecking] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState(null);
+  const [syncUi, setSyncUi] = useState({
+    has: false, draft: "", busy: false, status: null,
+    atLaunch: false, autoDownload: false, lastSyncAt: null,
+  });
   const scroll = useRef(null);
   const sectionOffsets = useRef({});
   const [status, setStatus] = useState(null);
@@ -73,6 +85,13 @@ export default function SettingsScreen({ nav }) {
     setUsage(await downloadsSizeBytes());
   }, []);
   useEffect(() => { refreshUsage(); }, [refreshUsage]);
+
+  useEffect(() => {
+    (async () => {
+      const [secret, opts, state] = await Promise.all([getSyncSecret(), getSyncOpts(), getSyncState()]);
+      setSyncUi((s) => ({ ...s, has: !!secret, atLaunch: !!opts.atLaunch, autoDownload: !!opts.autoDownload, lastSyncAt: state && state.lastSyncAt }));
+    })().catch(() => {});
+  }, []);
 
   async function setSpeed(v) {
     await setSetting("speed", v);
@@ -121,6 +140,23 @@ export default function SettingsScreen({ nav }) {
         },
       ]
     );
+  }
+
+  async function saveSyncSecret() {
+    const v = syncUi.draft.trim();
+    if (v && v.length < 8) { setSyncUi((s) => ({ ...s, status: "Use at least 8 characters." })); return; }
+    await setSyncSecret(v);
+    setSyncUi((s) => ({ ...s, has: !!v, draft: "", status: v ? "Secret saved. Type this same phrase on your other device." : "Sync turned off." }));
+  }
+
+  async function runSyncNow() {
+    setSyncUi((s) => ({ ...s, busy: true, status: null }));
+    try {
+      const r = await syncNow();
+      setSyncUi((s) => ({ ...s, busy: false, status: `Synced — ${r.added} new, ${r.updated} updated.`, lastSyncAt: r.at }));
+    } catch (e) {
+      setSyncUi((s) => ({ ...s, busy: false, status: e.message || "Sync failed." }));
+    }
   }
 
   async function testConnection() {
@@ -219,7 +255,7 @@ export default function SettingsScreen({ nav }) {
     <View style={[styles.wrap, { paddingTop: topPad }]}>
       <Text style={styles.brand}>Settings</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.sectionNav} contentContainerStyle={{ gap: 8, paddingBottom: 10 }}>
-        {["Playback", "Appearance", "Listening", "Notifications", "Downloads", "Backup", "Connection", "About"].map((section) => (
+        {["Playback", "Appearance", "Listening", "Notifications", "Downloads", "Backup", "Sync", "Connection", "About"].map((section) => (
           <TouchableOpacity key={section} style={styles.sectionLink} accessibilityRole="button" accessibilityLabel={`Settings section: ${section}`} onPress={() => scroll.current?.scrollTo({ y: Math.max(0, (sectionOffsets.current[section] || 0) - 8), animated: true })}>
             <Text style={styles.sectionLinkText}>{section}</Text>
           </TouchableOpacity>
@@ -425,6 +461,55 @@ export default function SettingsScreen({ nav }) {
           <TouchableOpacity style={styles.inlineBtn} onPress={() => { setRestoreText(""); setRestoring(true); }}>
             <Text style={[styles.inlineBtnTxt, { color: theme.accent }]}>Restore from a backup…</Text>
           </TouchableOpacity>
+        </View>
+
+        <Text style={styles.sectionHead} accessibilityRole="header" onLayout={(event) => { sectionOffsets.current["Sync"] = event.nativeEvent.layout.y; }}>Sync</Text>
+        <View style={styles.card}>
+          <Text style={styles.cardNote}>
+            Keep your devices in step through a tiny private sync service: books, read status and play
+            positions merge newest-first. Your TorBox key never leaves this device.
+          </Text>
+          <Divider />
+          <Text style={styles.cardLabel}>Sync secret (any phrase, same on every device)</Text>
+          <TextInput
+            style={styles.soloInput}
+            placeholder={syncUi.has ? "••••••••  (typed here replaces it)" : "e.g. purple-garden-snail-42"}
+            placeholderTextColor={theme.dim}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+            value={syncUi.draft}
+            onChangeText={(t) => setSyncUi((s) => ({ ...s, draft: t }))}
+            accessibilityLabel="Sync secret"
+          />
+          {syncUi.draft ? (
+            <TouchableOpacity style={styles.inlineBtn} onPress={saveSyncSecret}>
+              <Text style={[styles.inlineBtnTxt, { color: theme.accent }]}>Save secret</Text>
+            </TouchableOpacity>
+          ) : null}
+          <TouchableOpacity style={styles.inlineBtn} onPress={runSyncNow} disabled={syncUi.busy || !syncUi.has}>
+            <Text style={[styles.inlineBtnTxt, { color: !syncUi.busy && syncUi.has ? theme.accent : theme.dim }]}>
+              {syncUi.busy ? "Syncing…" : "Sync now"}
+            </Text>
+          </TouchableOpacity>
+          {syncUi.lastSyncAt && !syncUi.busy ? (
+            <Text style={styles.rowSub}>Last sync: {new Date(syncUi.lastSyncAt).toLocaleString()}</Text>
+          ) : null}
+          {syncUi.status ? (
+            <Text style={styles.cardNote} accessibilityLiveRegion="polite">{syncUi.status}</Text>
+          ) : null}
+          <Divider />
+          <SwitchRow
+            label="Sync when the app opens"
+            value={syncUi.atLaunch}
+            onChange={async (v) => { const o = await setSyncOpts({ atLaunch: v }); setSyncUi((s) => ({ ...s, atLaunch: o.atLaunch })); }}
+          />
+          <SwitchRow
+            label="Auto-download books"
+            sub="Books downloaded on your other device pull from TorBox after a sync."
+            value={syncUi.autoDownload}
+            onChange={async (v) => { const o = await setSyncOpts({ autoDownload: v }); setSyncUi((s) => ({ ...s, autoDownload: o.autoDownload })); }}
+          />
         </View>
 
         <Text style={styles.sectionHead} accessibilityRole="header" onLayout={(event) => { sectionOffsets.current["Connection"] = event.nativeEvent.layout.y; }}>Connection</Text>

@@ -9,7 +9,9 @@ import { DEFAULTS, getSettings, setSetting } from "./settings";
 import { mergeListening } from "./stats";
 
 export const BACKUP_FORMAT = "bustaudio-backup";
-const BACKUP_VERSION = 1;
+// v2: adds `downloads` — ids the exporting device keeps as offline files.
+// v1 payloads still restore (the field is simply absent).
+const BACKUP_VERSION = 2;
 const PROGRESS_FIELDS = ["position", "trackIndex", "duration", "finished", "lastPlayed", "rate", "trackDurations"];
 
 function pick(source, fields) {
@@ -38,11 +40,18 @@ export async function buildBackup(now = Date.now()) {
     /* no stats yet */
   }
   const settings = pick(getSettings(), Object.keys(DEFAULTS));
-  return JSON.stringify({ format: BACKUP_FORMAT, version: BACKUP_VERSION, exportedAt: now, books, listening, listeningBooks, settings });
+  // v2: which books THIS device keeps as offline files. Files never travel;
+  // sync marks these "elsewhere" on the other device (it fetches via TorBox).
+  const downloads = Object.values(lib)
+    .filter((b) => b && b.id && b.downloaded && b.type !== "comic")
+    .map((b) => b.id);
+  return JSON.stringify({ format: BACKUP_FORMAT, version: BACKUP_VERSION, exportedAt: now, books, listening, listeningBooks, settings, downloads });
 }
 
 // Merges a backup into this phone. Returns { added, updated }.
-export async function restoreBackup(text) {
+// opts.applySettings (default true): cloud sync merges books/progress/stats
+// but never applies the OTHER device's playback preferences.
+export async function restoreBackup(text, opts = {}) {
   let data;
   try {
     data = JSON.parse(String(text || "").trim());
@@ -57,7 +66,7 @@ export async function restoreBackup(text) {
   if (data.listening && typeof data.listening === "object") {
     await mergeListening(data.listening, data.listeningBooks && typeof data.listeningBooks === "object" ? data.listeningBooks : {});
   }
-  if (data.settings && typeof data.settings === "object") {
+  if (opts.applySettings !== false && data.settings && typeof data.settings === "object") {
     for (const [key, value] of Object.entries(data.settings)) {
       if (key in DEFAULTS && typeof value === typeof DEFAULTS[key]) await setSetting(key, value);
     }

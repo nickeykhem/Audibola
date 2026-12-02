@@ -27,7 +27,7 @@ test("a backup carries progress, bookmarks, speeds, stats and settings — never
   expect(text).not.toContain("file://");
   expect(text).not.toContain("signed-link");
   const data = JSON.parse(text);
-  expect(data).toMatchObject({ format: "bustaudio-backup", version: 1, exportedAt: 1234, listening: { "2026-10-20": 1800 }, settings: { speed: 1.25 } });
+  expect(data).toMatchObject({ format: "bustaudio-backup", version: 2, exportedAt: 1234, listening: { "2026-10-20": 1800 }, settings: { speed: 1.25 }, downloads: ["dune"] });
   expect(data.books.find((b) => b.id === "dune")).toEqual({
     id: "dune", title: "Dune", author: "Frank Herbert", poster: "https://x/dune.jpg",
     progress: { position: 3600, trackIndex: 0, duration: 72000, finished: false, lastPlayed: 100, rate: 1.4 },

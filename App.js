@@ -18,6 +18,7 @@ import { appVersion } from "./src/api";
 import { cmpVersion } from "./src/version";
 import { getSettings, useSettings } from "./src/settings";
 import { resumePendingDownloads, removeComicsData, sweepFinishedDownloads, sweepOrphanedDownloads } from "./src/downloads";
+import { autoSyncOnLaunch } from "./src/sync";
 import { initializeApplication } from "./src/startup";
 import { flushListening } from "./src/stats";
 import { checkWaiting } from "./src/waiting";
@@ -205,6 +206,11 @@ function Application() {
       if (AppState.currentState === "active") checkWaiting().catch(() => {});
     }, WAITING_CHECK_MS);
     return () => clearInterval(id);
+  }, [booting]);
+
+  // Optional cloud sync (Settings → Sync): fire-and-forget once the app is up.
+  useEffect(() => {
+    if (!booting) autoSyncOnLaunch().catch(() => {});
   }, [booting]);
 
   async function retryStartup(stage) {
