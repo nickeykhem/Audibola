@@ -2,11 +2,14 @@ import React, { useEffect, useState, useCallback, useRef } from "react";
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Linking, ScrollView, Switch, Share } from "react-native";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
+import * as FileSystem from "expo-file-system/legacy";
+import * as IntentLauncher from "expo-intent-launcher";
 import { theme, ACCENTS, appliedAccent, storedAccent, saveAccent } from "../src/theme";
 import { getPrefix, clearPrefix } from "../src/config";
 import { getSettings as getSoloSettings, saveTorboxKey, saveAbbDomain, saveInstantOnly, saveGrUserId, saveGrShelf } from "../src/solo/settings";
 import { accountBridge } from "../src/account";
 import { appVersion, health } from "../src/api";
+import { latestRelease } from "../src/github";
 import { cmpVersion } from "../src/version";
 import { formatBytes, formatSpeed } from "../src/format";
 import {
@@ -191,15 +194,21 @@ export default function SettingsScreen({ nav }) {
           return;
         }
       }
-      // 2) Native (APK) update
-      const info = await appVersion();
+      // 2) Native (APK) update — from the paired server if there is one,
+      // otherwise from this repo's GitHub Releases (solo builds: no server,
+      // but releases are the delivery channel).
+      let info = null;
+      try { info = await appVersion(); } catch (_) { /* solo: no server */ }
+      if (!info || !info.apkUrl || !info.latestVersion) {
+        info = await latestRelease().catch(() => null);
+      }
       if (info && info.apkUrl && info.latestVersion && cmpVersion(version, info.latestVersion) < 0) {
         Alert.alert(
           "New version available",
-          `Version ${info.latestVersion} is available to download.`,
+          `Version ${info.latestVersion} is ready. Download and install it now?`,
           [
             { text: "Later", style: "cancel" },
-            { text: "Download", onPress: () => Linking.openURL(info.apkUrl).catch(() => {}) },
+            { text: "Download", onPress: () => installApk(info) },
           ]
         );
         return;
@@ -209,6 +218,33 @@ export default function SettingsScreen({ nav }) {
       setStatus("Couldn't check right now. Try again later.");
     } finally {
       setChecking(false);
+    }
+  }
+
+  async function installApk(info) {
+    try {
+      setStatus("Downloading update…");
+      const to = FileSystem.cacheDirectory + `audibola-${info.latestVersion}.apk`;
+      const dl = await FileSystem.downloadAsync(info.apkUrl, to);
+      if (!dl || dl.status !== 200) {
+        setStatus("Download failed — try again.");
+        return;
+      }
+      const contentUri = await FileSystem.getContentUriAsync(dl.uri);
+      Alert.alert("Downloaded", `Install Audibola ${info.latestVersion}? The app will restart.`, [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Install",
+          onPress: () =>
+            IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
+              data: contentUri,
+              type: "application/vnd.android.package-archive",
+              flags: 0x10000000, // FLAG_GRANT_READ_URI_PERMISSION for the installer
+            }).catch(() => setStatus("Android wouldn't open the installer.")),
+        },
+      ]);
+    } catch (e) {
+      setStatus(`Update failed: ${e.message || "try again."}`);
     }
   }
 
