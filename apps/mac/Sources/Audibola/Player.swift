@@ -29,7 +29,28 @@ public final class PlayerModel {
   private weak var store: LibraryStore?
   private var ticker: Any?
   private var endObs: NSObjectProtocol?
+  private var statusObs: NSKeyValueObservation?
   private var lastSavedAt = Date.distantPast
+  /// Seek pending until the item is readyToPlay (a seek issued while the
+  /// first segment still loads can be dropped by AVPlayer's queuing policy).
+  private var pendingSeekTo: Double?
+
+  /// AVPlayer picks the decoder from the URL extension or the HTTP MIME
+  /// type. TorBox requestdl links have neither ("…/dld/<uuid>?token=…",
+  /// application/octet-stream), and AVFoundation then dies with -11828
+  /// "This media format is not supported" — pass the container explicitly.
+  /// (Android's player sniffs the bytes, which is why the phone never hit it.)
+  static func mime(for filename: String) -> String? {
+    switch (filename as NSString).pathExtension.lowercased() {
+    case "mp3": return "audio/mpeg"
+    case "m4a", "m4b", "m4p", "mp4", "alac": return "audio/mp4"
+    case "aac": return "audio/aac"
+    case "flac": return "audio/flac"
+    case "wav": return "audio/wav"
+    case "aif", "aiff": return "audio/aiff"
+    default: return nil // ogg/opus/wma/ape: AVFoundation can't decode these anyway
+    }
+  }
 
   private init() {
     ticker = av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
@@ -39,7 +60,10 @@ public final class PlayerModel {
   }
 
   private func tick() {
-    guard let item = av.currentItem else { return }
+    // Never checkpoint or re-time a dead/not-yet-loaded item: an item that
+    // failed keeps currentTime at 0 and would scribble position 0 over the
+    // synced progress (the "restarted my book" bug on sync).
+    guard let item = av.currentItem, item.status == .readyToPlay else { return }
     if !isScrubbing { position = CMTimeGetSeconds(av.currentTime()) }
     let d = CMTimeGetSeconds(item.duration)
     if d.isFinite && d > 0 { duration = d }
@@ -68,7 +92,35 @@ public final class PlayerModel {
   private func loadTrack(index: Int, startAt: Double, autoplay: Bool) {
     guard index < streams.count, let url = URL(string: streams[index].url) else { return }
     trackIndex = index
-    let item = AVPlayerItem(url: url)
+    var opts: [String: Any] = [:]
+    if let m = Self.mime(for: streams[index].filename) { opts[AVURLAssetOverrideMIMETypeKey] = m }
+    let item = AVPlayerItem(asset: AVURLAsset(url: url, options: opts))
+    item.audioTimePitchAlgorithm = .timeDomain // keep speech natural at 0.8–2×
+    loading = true
+    pendingSeekTo = startAt > 0 ? startAt : nil
+    statusObs = item.observe(\.status) { [weak self] it, _ in
+      Task { @MainActor in
+        guard let self, it === self.av.currentItem else { return }
+        switch it.status {
+        case .readyToPlay:
+          self.loading = false
+          let d = CMTimeGetSeconds(it.duration)
+          if d.isFinite, d > 0 { self.duration = d }
+          if let p = self.pendingSeekTo {
+            self.pendingSeekTo = nil
+            self.av.seek(to: CMTime(seconds: p, preferredTimescale: 600)) { _ in }
+          }
+        case .failed:
+          self.loading = false
+          self.pendingSeekTo = nil
+          self.isPlaying = false
+          self.av.pause()
+          self.store?.lastError = "Couldn't play “\(self.title)”: \(it.error?.localizedDescription ?? "unknown error")"
+        default:
+          break
+        }
+      }
+    }
     if let endObs { NotificationCenter.default.removeObserver(endObs) }
     endObs = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
@@ -78,15 +130,14 @@ public final class PlayerModel {
     av.replaceCurrentItem(with: item)
     position = startAt
     duration = 0
+    av.defaultRate = Float(speed)
     if autoplay {
       isPlaying = true
-      av.seek(to: CMTime(seconds: startAt, preferredTimescale: 600)) { _ in }
       av.play()
       av.rate = Float(speed)
     } else {
       isPlaying = false
       av.pause()
-      av.seek(to: CMTime(seconds: startAt, preferredTimescale: 600)) { _ in }
     }
   }
 
@@ -142,8 +193,12 @@ public final class PlayerModel {
   public func close() {
     saveProgress()
     av.pause()
+    statusObs?.invalidate()
+    statusObs = nil
+    pendingSeekTo = nil
     av.replaceCurrentItem(with: nil)
     isPlaying = false
+    loading = false
     bookId = nil
     streams = []
     title = ""

@@ -110,6 +110,9 @@ public final class LibraryStore {
     var progress = previous
     progress["position"] = position
     progress["trackIndex"] = trackIndex
+    // Phone's checkpoint writes progress.duration too — the library grid
+    // reads p["duration"] for the thin progress bar.
+    if duration.isFinite, duration > 0 { progress["duration"] = duration }
     var durations: [Any] = asArray(previous["trackDurations"]) ?? []
     if trackIndex >= 0, trackIndex < 10000, duration.isFinite, duration > 0 {
       while durations.count < trackIndex { durations.append(NSNull()) }
@@ -151,16 +154,25 @@ public final class LibraryStore {
 
   /// Resolve and start playback for a library id (engine.js getStreams).
   public func play(id: String) async {
+    let p = PlayerModel.shared
+    // Re-tapping the loaded book toggles pause/resume instead of resolving
+    // the stream from scratch and restarting it (phone player semantics).
+    if p.bookId == id && !p.streams.isEmpty { p.toggle(); return }
+    if p.loading { return } // one resolution at a time
     guard let e = library[id] else { return }
     let settings = Settings.shared
+    p.loading = true
     do {
       let info = try await Engine.getStreams(id, apiKey: settings.torboxKey, instantOnly: settings.instantOnly)
       guard info.ready, !info.streams.isEmpty else {
+        p.loading = false
         lastError = info.status
         return
       }
-      PlayerModel.shared.start(entry: e, info: info, store: self)
+      // start() → loadTrack keeps loading=true until the item is readyToPlay.
+      p.start(entry: e, info: info, store: self)
     } catch {
+      p.loading = false
       lastError = error.localizedDescription
     }
   }
