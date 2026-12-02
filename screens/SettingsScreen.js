@@ -213,7 +213,7 @@ export default function SettingsScreen({ nav }) {
         );
         return;
       }
-      setStatus("You're on the latest version.");
+      setStatus(`You're on the latest version (${version}).`);
     } catch (_) {
       setStatus("Couldn't check right now. Try again later.");
     } finally {
