@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Audibola</string>
+	<key>CFBundleDisplayName</key>
+	<string>Audibola</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.audibola.mac</string>
+	<key>CFBundleExecutable</key>
+	<string>Audibola</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleShortVersionString</key>
+	<string>4.8.4</string>
+	<key>CFBundleVersion</key>
+	<string>4.8.4</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.books</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>On-device audiobooks — nothing leaves the Mac except the sync button.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Archive.org artwork/stream links are occasionally plain http;
+		     a bare binary never had ATS, keep behaviour identical bundled. -->
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
