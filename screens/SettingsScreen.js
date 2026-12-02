@@ -182,16 +182,22 @@ export default function SettingsScreen({ nav }) {
     setChecking(true);
     setStatus(null);
     try {
-      // 1) OTA (JS) update
+      // 1) OTA (JS) update. The template's EAS project never publishes updates
+      // for our runtimeVersion, so checkForUpdateAsync THROWS here — App.js
+      // wraps the same call; we must too, or the GitHub check below never runs.
       if (Updates.isEnabled) {
-        const res = await Updates.checkForUpdateAsync();
-        if (res.isAvailable) {
-          await Updates.fetchUpdateAsync();
-          Alert.alert("Update ready", "A new version is ready. Reload now?", [
-            { text: "Later", style: "cancel" },
-            { text: "Reload", onPress: () => Updates.reloadAsync().catch(() => {}) },
-          ]);
-          return;
+        try {
+          const res = await Updates.checkForUpdateAsync();
+          if (res.isAvailable) {
+            await Updates.fetchUpdateAsync();
+            Alert.alert("Update ready", "A new version is ready. Reload now?", [
+              { text: "Later", style: "cancel" },
+              { text: "Reload", onPress: () => Updates.reloadAsync().catch(() => {}) },
+            ]);
+            return;
+          }
+        } catch (_) {
+          /* no update server for this build — GitHub below is the real channel */
         }
       }
       // 2) Native (APK) update — from the paired server if there is one,
