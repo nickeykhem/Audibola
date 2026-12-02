@@ -7,6 +7,18 @@ chapters, bookmarks, a sleep timer, and **Continue Listening** with saved progre
 It talks to your server's `/app` API. Users configure it once by pasting their
 Audibola install link (the same link they'd use in Stremio).
 
+## Repository layout
+
+```
+apps/mobile/   the Expo / React Native app (Android) — app code, tests, and the generated android/ project
+apps/mac/      native SwiftUI port (in progress)
+desktop/       Windows companion app (Electron)
+docs/          design docs and plans
+```
+
+All app commands (`npm install`, `npm test`, `eas …`) run from **`apps/mobile/`**,
+not the repo root.
+
 ## Downloads
 
 - [Android 3.3.2 APK](https://github.com/AFK-Goblin/Audibola-App/releases/download/v3.3.2/Audibola-3.3.2.apk)
@@ -71,7 +83,7 @@ No Android Studio needed — the APK is built on Expo's servers.
 
 ## Build the APK
 
-From inside this folder:
+From `apps/mobile/`:
 
 ```bash
 npm install
@@ -178,7 +190,7 @@ queue or write progress independently.
 - Signed stream URLs and credentials are not stored in the session record or
   diagnostics.
 
-Automated verification:
+Automated verification (from `apps/mobile/`):
 
 ```bash
 npm test

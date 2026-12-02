@@ -87,7 +87,7 @@ lives at `~/audiobook-lab/BusTAudioBooks-App`.
 - npm registry throws intermittent 403s — retry `npm install`.
 
 ## Live-test harness (no device needed)
-- `harness/live-solo.mjs` / `live-search.mjs` / `live2.mjs`: esbuild-bundled with
+- From `apps/mobile/`: `harness/live-solo.mjs` / `live-search.mjs` / `live2.mjs`: esbuild-bundled with
   stubs (`harness/stubs/`) for expo-secure-store + async-storage → runs the REAL
   engine against live ABB/Archive.org/TorBox from node.
   `npx esbuild harness/live-search.mjs --bundle --platform=node --format=esm
