@@ -14,6 +14,8 @@ public final class LibraryStore {
   public var library: [String: JSONDict] = [:]
   /// User-facing transient errors (alerts). Mirrors the RN toast/error cards.
   public var lastError: String?
+  /// Selected sidebar tab (lives here so toolbar/Deep actions can switch it).
+  var tab: Tab = .library
 
   private init() {}
 
@@ -160,6 +162,11 @@ public final class LibraryStore {
     if p.bookId == id && !p.streams.isEmpty { p.toggle(); return }
     if p.loading { return } // one resolution at a time
     guard let e = library[id] else { return }
+    // Fully-downloaded books play straight off disk — no TorBox round-trip.
+    if let local = DownloadsModel.shared.localStreamInfo(for: id, title: asStr(e["title"]) ?? "") {
+      p.start(entry: e, info: local, store: self)
+      return
+    }
     let settings = Settings.shared
     p.loading = true
     do {
@@ -173,6 +180,20 @@ public final class LibraryStore {
       p.start(entry: e, info: info, store: self)
     } catch {
       p.loading = false
+      lastError = error.localizedDescription
+    }
+  }
+
+  /// "Download on TorBox" — resolve the stream URLs then fetch to disk.
+  public func download(id: String) async {
+    guard let e = library[id], !DownloadsModel.shared.isDownloaded(id) else { return }
+    let title = asStr(e["title"]) ?? id
+    let settings = Settings.shared
+    do {
+      let info = try await Engine.getStreams(id, apiKey: settings.torboxKey, instantOnly: settings.instantOnly)
+      guard info.ready, !info.streams.isEmpty else { lastError = info.status; return }
+      await DownloadsModel.shared.download(id: id, title: title, streams: info.streams)
+    } catch {
       lastError = error.localizedDescription
     }
   }

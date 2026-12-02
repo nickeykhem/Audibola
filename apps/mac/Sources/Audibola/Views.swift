@@ -8,6 +8,7 @@ enum Tab: String, CaseIterable, Identifiable {
   case library = "Library"
   case discover = "Discover"
   case search = "Search"
+  case downloads = "Downloads"
   case settings = "Settings"
   var id: String { rawValue }
   var icon: String {
@@ -15,6 +16,7 @@ enum Tab: String, CaseIterable, Identifiable {
     case .library: return "books.vertical"
     case .discover: return "sparkles"
     case .search: return "magnifyingglass"
+    case .downloads: return "square.and.arrow.down"
     case .settings: return "gearshape"
     }
   }
@@ -23,7 +25,6 @@ enum Tab: String, CaseIterable, Identifiable {
 struct RootView: View {
   @Environment(LibraryStore.self) private var store
   @Environment(PlayerModel.self) private var player
-  @State private var tab: Tab? = .library
 
   var body: some View {
     @Bindable var store = store
@@ -32,32 +33,36 @@ struct RootView: View {
       // NavigationSplitView it overlapped the columns and hid the last grid
       // row / form section under the bar.
       NavigationSplitView {
-        List(selection: $tab) {
+        List(selection: $store.tab) {
           ForEach(Tab.allCases) { t in
             Label(t.rawValue, systemImage: t.icon)
               .tag(t)
-              .foregroundStyle(tab == t ? Theme.text : Theme.sub)
+              .foregroundStyle(store.tab == t ? Theme.text : Theme.sub)
               .padding(.vertical, 4).padding(.horizontal, 6)
               .frame(maxWidth: .infinity, alignment: .leading)
               .background(RoundedRectangle(cornerRadius: 7)
-                .fill(tab == t ? audibolaViolet.opacity(0.28) : Color.clear))
+                .fill(store.tab == t ? audibolaViolet.opacity(0.28) : Color.clear))
               // Kill the system-blue selection bar; we draw our own violet.
               .listRowBackground(Color.clear)
           }
         }
+        // Default sidebar material: native translucent vibrancy (macOS look).
         .scrollContentBackground(.hidden)
-        .background(Theme.bg)
         .navigationSplitViewColumnWidth(min: 150, ideal: 175)
       } detail: {
         detail
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(Theme.bg)
-          .navigationTitle(tab?.rawValue ?? "Audibola")
+          .navigationTitle(store.tab.rawValue)
           .toolbarBackground(Theme.bg, for: .windowToolbar)
           .frame(minWidth: 640, minHeight: 420)
       }
-      if player.bookId != nil { PlayerBar() }
+      if player.bookId != nil {
+        PlayerBar()
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
     }
+    .animation(.smooth(duration: 0.25), value: player.bookId != nil)
     .tint(audibolaViolet)
     .preferredColorScheme(.dark)
     .alert("Audibola", isPresented: Binding(
@@ -71,12 +76,12 @@ struct RootView: View {
   }
 
   @ViewBuilder private var detail: some View {
-    switch tab {
+    switch store.tab {
     case .library: LibraryView()
     case .discover: DiscoverView()
     case .search: SearchView()
+    case .downloads: DownloadsView()
     case .settings: SettingsView()
-    case nil: LibraryView()
     }
   }
 }
@@ -124,14 +129,19 @@ private let coverGrid = [GridItem(.adaptive(minimum: 150, maximum: 210), spacing
 struct LibraryView: View {
   @Environment(LibraryStore.self) private var store
   @Environment(PlayerModel.self) private var player
+  private var dl: DownloadsModel { DownloadsModel.shared }
 
   var body: some View {
     let books = store.summaries()
     Group {
       if books.isEmpty {
-        ContentUnavailableView("Your library is empty",
-                               systemImage: "books.vertical",
-                               description: Text("Import books from Discover or add them from Search."))
+        ContentUnavailableView {
+          Label("Your library is empty", systemImage: "books.vertical")
+        } description: {
+          Text("Import books from Discover or add them from Search.")
+        } actions: {
+          Button("Search Archive.org") { store.tab = .search }
+        }
       } else {
         ScrollView {
           LazyVGrid(columns: coverGrid, alignment: .leading, spacing: 20) {
@@ -148,6 +158,18 @@ struct LibraryView: View {
                     if book.finished {
                       Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(Theme.good).padding(4)
+                    }
+                  }
+                  .overlay(alignment: .bottomLeading) {
+                    // Offline badge (phone shows a download tick on cards).
+                    if dl.isDownloading(book.id) {
+                      ProgressView(value: dl.jobs[book.id]?.frac ?? 0)
+                        .progressViewStyle(.circular).tint(Theme.good)
+                        .controlSize(.small).padding(7)
+                    } else if dl.isDownloaded(book.id) {
+                      Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(Theme.good, Theme.card)
+                        .padding(7)
                     }
                   }
                   .overlay {
@@ -172,7 +194,16 @@ struct LibraryView: View {
               .frame(maxWidth: .infinity, alignment: .topLeading)
               .cardPanel()
               .contentShape(Rectangle())
+              .hoverCard()
               .contextMenu {
+                if dl.isDownloading(book.id) {
+                  Button("Cancel Download") { dl.cancel(book.id) }
+                } else if dl.isDownloaded(book.id) {
+                  Button("Delete Downloaded Files") { dl.remove(book.id) }
+                } else {
+                  Button("Download on TorBox") { Task { await store.download(id: book.id) } }
+                }
+                Divider()
                 Button("Remove from Library", role: .destructive) {
                   if player.bookId == book.id { player.close() }
                   store.removeBook(book.id)
@@ -202,9 +233,17 @@ struct DiscoverView: View {
         ProgressView().controlSize(.large).tint(audibolaViolet)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if rows.isEmpty {
-        ContentUnavailableView("Goodreads shelf is empty",
-                               systemImage: "sparkles",
-                               description: Text("Set your Goodreads user id in Settings, then reload."))
+        ContentUnavailableView {
+          Label("Goodreads", systemImage: "sparkles")
+        } description: {
+          Text(Settings.shared.grUser.trimmingCharacters(in: .whitespaces).isEmpty
+               ? "Set your Goodreads user id in Settings to fill this shelf."
+               : "Your “\(Settings.shared.grShelf)” shelf is empty on Goodreads.")
+        } actions: {
+          if Settings.shared.grUser.trimmingCharacters(in: .whitespaces).isEmpty {
+            Button("Open Settings") { store.tab = .settings }
+          }
+        }
       } else {
         ScrollView {
           LazyVGrid(columns: coverGrid, alignment: .leading, spacing: 20) {
@@ -237,6 +276,7 @@ struct DiscoverView: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .cardPanel()
                 .contentShape(Rectangle())
+                .hoverCard()
               }
               .buttonStyle(.plain)
               .disabled(importing != nil)
@@ -250,9 +290,11 @@ struct DiscoverView: View {
       Button {
         Task { await load() }
       } label: {
-        Image(systemName: busy ? "hourglass" : "arrow.clockwise")
+        Image(systemName: "arrow.clockwise")
+          .symbolEffect(.variableColor.iterative, options: .repeating, isActive: busy)
       }
       .disabled(busy)
+      .help("Reload shelf (⌘2 to focus Discover)")
     }
     .task { if rows.isEmpty { await load() } }
   }
@@ -313,6 +355,17 @@ struct SearchView: View {
           .font(.body)
           .foregroundStyle(Theme.text)
           .onSubmit { Task { await run() } }
+        if !query.isEmpty {
+          Button {
+            query = ""
+            rows = []
+            searched = false
+          } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.sub)
+          }
+          .buttonStyle(.borderless)
+          .help("Clear")
+        }
         if busy { ProgressView().controlSize(.small) }
       }
       .padding(10)
@@ -536,6 +589,102 @@ struct SettingsView: View {
       updateError = "Update check failed: \(error.localizedDescription)"
     }
     checkingUpdate = false
+  }
+}
+
+// MARK: - Downloads (phone's downloads.js parity: files live on this Mac)
+
+/// Hover lift — the small macOS detail that makes cards feel alive.
+private struct HoverCard: ViewModifier {
+  @State private var hovering = false
+  func body(content: Content) -> some View {
+    content
+      .scaleEffect(hovering ? 1.015 : 1)
+      .shadow(color: .black.opacity(hovering ? 0.5 : 0.22),
+              radius: hovering ? 11 : 5, y: hovering ? 5 : 2)
+      .animation(.smooth(duration: 0.15), value: hovering)
+      .onHover { hovering = $0 }
+  }
+}
+
+extension View {
+  func hoverCard() -> some View { modifier(HoverCard()) }
+}
+
+struct DownloadsView: View {
+  @Environment(LibraryStore.self) private var store
+  @Environment(PlayerModel.self) private var player
+  private var dl: DownloadsModel { DownloadsModel.shared }
+
+  var body: some View {
+    let active = dl.jobs.values.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    let done = dl.downloadedIds.sorted()
+    Group {
+      if active.isEmpty && done.isEmpty {
+        ContentUnavailableView("No downloads yet",
+                               systemImage: "square.and.arrow.down",
+                               description: Text("Right-click a book in your Library and choose “Download on TorBox” to keep it on this Mac — then it plays offline."))
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        List {
+          if !active.isEmpty {
+            Section("In progress") {
+              ForEach(active) { job in
+                HStack(spacing: 12) {
+                  VStack(alignment: .leading, spacing: 4) {
+                    Text(job.title).font(.body).lineLimit(1).foregroundStyle(Theme.text)
+                    if job.error == nil {
+                      ProgressView(value: job.frac).tint(audibolaViolet)
+                      Text("\(job.doneFiles + 1)/\(job.totalFiles) files")
+                        .font(.caption2).foregroundStyle(Theme.sub)
+                    } else {
+                      Text(job.error ?? "").font(.caption).foregroundStyle(Theme.danger).lineLimit(2)
+                    }
+                  }
+                  Spacer()
+                  if job.error != nil {
+                    Button("Retry") { Task { await dl.retry(job.id, title: job.title) } }
+                  } else {
+                    Button("Cancel") { dl.cancel(job.id) }
+                  }
+                }
+                .padding(.vertical, 2)
+              }
+            }
+          }
+          if !done.isEmpty {
+            Section("On this Mac") {
+              ForEach(done, id: \.self) { id in
+                let entry = store.entry(id)
+                let title = asStr(entry?["title"]) ?? id
+                HStack(spacing: 10) {
+                  Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.good)
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body).lineLimit(1).foregroundStyle(Theme.text)
+                    Text("Plays offline").font(.caption2).foregroundStyle(Theme.sub)
+                  }
+                  Spacer()
+                  Button {
+                    Task { await store.play(id: id) }
+                  } label: {
+                    Image(systemName: player.bookId == id && player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                      .font(.title3)
+                  }
+                  .buttonStyle(.borderless)
+                  .foregroundStyle(audibolaViolet)
+                  Button { dl.remove(id) } label: { Image(systemName: "trash") }
+                    .buttonStyle(.borderless).foregroundStyle(Theme.sub)
+                    .help("Delete downloaded files")
+                }
+                .padding(.vertical, 2)
+              }
+            }
+          }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+      }
+    }
   }
 }
 
