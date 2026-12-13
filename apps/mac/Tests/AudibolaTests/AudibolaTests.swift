@@ -174,6 +174,25 @@ final class AudibolaTests: XCTestCase {
     XCTAssertEqual(EbookSync.positionFor(a, page: 15, pageCount: 100, duration: 9999), 1500, accuracy: 0.001)
   }
 
+  func testMidBookAnchorsNeverClampAtTheEnds() {
+    // "Stuck on one page" regression: outside the learned range the map must
+    // stay proportional (implied ends), never flat.
+    let a = [SyncAnchor(pos: 1200, page: 12), SyncAnchor(pos: 2400, page: 26)]
+    XCTAssertEqual(EbookSync.pageFor(a, position: 0, duration: 7200, pageCount: 774), 0)
+    XCTAssertEqual(EbookSync.pageFor(a, position: 1200, duration: 7200, pageCount: 774), 12)
+    XCTAssertEqual(EbookSync.pageFor(a, position: 7200, duration: 7200, pageCount: 774), 773)
+    var prev = -1
+    var pos = 0.0
+    while pos <= 7200 {
+      let p = EbookSync.pageFor(a, position: pos, duration: 7200, pageCount: 774)
+      XCTAssertGreaterThanOrEqual(p, prev)
+      prev = p
+      pos += 60
+    }
+    XCTAssertEqual(prev, 773)
+    XCTAssertEqual(EbookSync.positionFor(a, page: 773, pageCount: 774, duration: 7200), 7200, accuracy: 0.001)
+  }
+
   func testNormalizeAnchorsSortsDropsJunkKeepsMonotone() {
     let n = EbookSync.normalize([
       SyncAnchor(pos: 200, page: 5), SyncAnchor(pos: 100, page: 9), SyncAnchor(pos: 300, page: 7),

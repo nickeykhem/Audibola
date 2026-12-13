@@ -5,7 +5,7 @@ import { epubFromBase64, paginate, chaptersWithPages, chapterForPage } from "../
 const REAL = "/Users/nickey/.hermes/attachments/Kill Me If You Can A LitRPG Adventure (Cody Bray) (z-library.sk, 1lib.sk, z-lib.sk).epub";
 
 const HAVE = fs.existsSync(REAL);
-test.skip(!HAVE)("real z-library epub: chapters + heading pages", async () => {
+(HAVE ? test : test.skip)("real z-library epub: chapters + heading pages", async () => {
   const b64 = fs.readFileSync(REAL).toString("base64");
   const { text, chapters } = await epubFromBase64(b64);
   const pages = paginate(text);

@@ -625,34 +625,46 @@ export function addAnchor(list, pos, page, max = 12) {
   return dedup.filter((_, i) => i % stride === 0 || i === dedup.length - 1);
 }
 
-// Audio position → page, honoring anchors; proportional when < 2 anchors.
-export function pageForAnchoredPosition(anchors, position, duration, pageCount, fallback = pageForPosition) {
-  const a = normalizeAnchors(anchors);
-  if (a.length < 2) return fallback(position, duration, pageCount);
-  if (position <= a[0].pos) return clampPage(a[0].page - (a[0].pos - position) * 0.002, pageCount);
-  for (let i = 1; i < a.length; i++) {
-    if (position <= a[i].pos) {
-      const t = (position - a[i - 1].pos) / Math.max(1e-6, a[i].pos - a[i - 1].pos);
-      return clampPage(a[i - 1].page + t * (a[i].page - a[i - 1].page), pageCount);
-    }
-  }
-  const last = a[a.length - 1];
-  return clampPage(last.page + (position - last.pos) * 0.002, pageCount);
+// Piecewise-linear interpolation between learned points, anchored at the
+// ENDS of the book: (0s → page 0) and (duration → last page) are always
+// implied. Between learned anchors the map follows the user's calibration;
+// outside them it degrades to proportional — so the page always advances.
+// (Clamping outside the anchors instead was "stuck on one page".)
+function anchorPoints(anchors, duration, pageCount) {
+  const a = normalizeAnchors(anchors).filter((x) => !duration || x.pos <= duration);
+  if (a.length < 2 || !(duration > 0) || pageCount < 2) return null;
+  const pts = [];
+  if (a[0].pos > 0) pts.push({ pos: 0, page: 0 });
+  for (const x of a) pts.push(x);
+  if (pts[pts.length - 1].pos < duration) pts.push({ pos: duration, page: pageCount - 1 });
+  return pts;
 }
 
-// Page → audio position (the reverse direction), same anchors.
-export function positionForAnchoredPage(anchors, page, pageCount, duration, fallback = positionForPage) {
-  const a = normalizeAnchors(anchors);
-  if (a.length < 2) return fallback(page, pageCount, duration);
-  if (page <= a[0].page) return Math.max(0, a[0].pos - (a[0].page - page) * 500);
-  for (let i = 1; i < a.length; i++) {
-    if (page <= a[i].page) {
-      const t = (page - a[i - 1].page) / Math.max(1, a[i].page - a[i - 1].page);
-      return a[i - 1].pos + t * (a[i].pos - a[i - 1].pos);
+export function pageForAnchoredPosition(anchors, position, duration, pageCount, fallback = pageForPosition) {
+  const pts = anchorPoints(anchors, duration, pageCount);
+  if (!pts) return fallback(position, duration, pageCount);
+  if (position <= pts[0].pos) return clampPage(pts[0].page, pageCount);
+  for (let i = 1; i < pts.length; i++) {
+    if (position <= pts[i].pos) {
+      const t = (position - pts[i - 1].pos) / Math.max(1e-6, pts[i].pos - pts[i - 1].pos);
+      return clampPage(pts[i - 1].page + t * (pts[i].page - pts[i - 1].page), pageCount);
     }
   }
-  const last = a[a.length - 1];
-  return Math.min(duration || Infinity, last.pos + (page - last.page) * 500);
+  return clampPage(pts[pts.length - 1].page, pageCount);
+}
+
+// Page → audio position (the reverse direction), same anchors + implied ends.
+export function positionForAnchoredPage(anchors, page, pageCount, duration, fallback = positionForPage) {
+  const pts = anchorPoints(anchors, duration, pageCount);
+  if (!pts) return fallback(page, pageCount, duration);
+  if (page <= pts[0].page) return Math.max(0, pts[0].pos);
+  for (let i = 1; i < pts.length; i++) {
+    if (page <= pts[i].page) {
+      const t = (page - pts[i - 1].page) / Math.max(1e-6, pts[i].page - pts[i - 1].page);
+      return pts[i - 1].pos + t * (pts[i].pos - pts[i - 1].pos);
+    }
+  }
+  return Math.min(duration, pts[pts.length - 1].pos);
 }
 
 function clampPage(p, pageCount) {

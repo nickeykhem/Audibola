@@ -285,35 +285,46 @@ enum EbookSync {
     return dedup.enumerated().compactMap { ($0.offset % stride == 0 || $0.offset == dedup.count - 1) ? $0.element : nil }
   }
 
+  /// Learned points joined to the implied ends (0s→page 0, duration→last
+  /// page) so the map is piecewise-linear and monotone across the WHOLE book
+  /// — clamping outside the anchors instead was the "stuck on one page" bug.
+  static func anchorPoints(_ anchors: [SyncAnchor], duration: Double, pageCount: Int) -> [SyncAnchor]? {
+    let a = normalize(anchors).filter { duration <= 0 || $0.pos <= duration }
+    guard a.count >= 2, duration > 0, pageCount >= 2 else { return nil }
+    var pts: [SyncAnchor] = []
+    if a[0].pos > 0 { pts.append(SyncAnchor(pos: 0, page: 0)) }
+    pts.append(contentsOf: a)
+    if pts[pts.count - 1].pos < duration { pts.append(SyncAnchor(pos: duration, page: pageCount - 1)) }
+    return pts
+  }
+
   /// Audio position → page (proportional until two anchors exist).
   static func pageFor(_ anchors: [SyncAnchor], position: Double, duration: Double, pageCount: Int) -> Int {
-    let a = normalize(anchors)
-    guard a.count >= 2 else {
+    guard let pts = anchorPoints(anchors, duration: duration, pageCount: pageCount) else {
       guard duration > 0 else { return 0 }
       let f = min(1, max(0, position / duration))
       return min(pageCount - 1, Int(f * Double(pageCount)))
     }
     func clamp(_ p: Double) -> Int { min(pageCount - 1, max(0, Int(p))) }
-    if position <= a[0].pos { return clamp(Double(a[0].page) - (a[0].pos - position) * 0.002) }
-    for i in 1..<a.count where position <= a[i].pos {
-      let t = (position - a[i - 1].pos) / max(1e-6, a[i].pos - a[i - 1].pos)
-      return clamp(Double(a[i - 1].page) + t * Double(a[i].page - a[i - 1].page))
+    if position <= pts[0].pos { return clamp(Double(pts[0].page)) }
+    for i in 1..<pts.count where position <= pts[i].pos {
+      let t = (position - pts[i - 1].pos) / max(1e-6, pts[i].pos - pts[i - 1].pos)
+      return clamp(Double(pts[i - 1].page) + t * Double(pts[i].page - pts[i - 1].page))
     }
-    let last = a[a.count - 1]
-    return clamp(Double(last.page) + (position - last.pos) * 0.002)
+    return clamp(Double(pts[pts.count - 1].page))
   }
 
-  /// Page → audio position (reverse direction, same anchors).
+  /// Page → audio position (reverse direction, same anchors + implied ends).
   static func positionFor(_ anchors: [SyncAnchor], page: Int, pageCount: Int, duration: Double) -> Double {
-    let a = normalize(anchors)
-    guard a.count >= 2 else { return (Double(page) + 0.5) / Double(max(1, pageCount)) * duration }
-    if page <= a[0].page { return max(0, a[0].pos - Double(a[0].page - page) * 500) }
-    for i in 1..<a.count where page <= a[i].page {
-      let t = Double(page - a[i - 1].page) / Double(max(1, a[i].page - a[i - 1].page))
-      return a[i - 1].pos + t * (a[i].pos - a[i - 1].pos)
+    guard let pts = anchorPoints(anchors, duration: duration, pageCount: pageCount) else {
+      return (Double(page) + 0.5) / Double(max(1, pageCount)) * duration
     }
-    let last = a[a.count - 1]
-    return min(duration, last.pos + Double(page - last.page) * 500)
+    if page <= pts[0].page { return max(0, pts[0].pos) }
+    for i in 1..<pts.count where page <= pts[i].page {
+      let t = Double(page - pts[i - 1].page) / max(1e-6, Double(pts[i].page - pts[i - 1].page))
+      return pts[i - 1].pos + t * (pts[i].pos - pts[i - 1].pos)
+    }
+    return min(duration, pts[pts.count - 1].pos)
   }
 
   static func load(from url: URL) -> [SyncAnchor] {

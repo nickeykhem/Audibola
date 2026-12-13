@@ -321,6 +321,29 @@ describe("smart sync — learned anchors", () => {
     expect(pageForAnchoredPosition(a, 2000, 9999, 100)).toBe(20);
     expect(positionForAnchoredPage(a, 15, 100, 9999)).toBeCloseTo(1500, 3);
   });
+
+  it("never clamps: mid-book anchors keep pages advancing at the ends", () => {
+    // The "stuck on one page" bug: listening outside the learned range moved
+    // ~1 page per 500 s. Now the ends are implied (0→first, last→end) so the
+    // map is monotone across the whole book.
+    const a = [{ pos: 1200, page: 12 }, { pos: 2400, page: 26 }];
+    expect(pageForAnchoredPosition(a, 0, 7200, 774)).toBe(0);
+    expect(pageForAnchoredPosition(a, 600, 7200, 774)).toBeCloseTo(Math.floor((600 / 1200) * 12), 0); // proportional to first anchor
+    expect(pageForAnchoredPosition(a, 1200, 7200, 774)).toBe(12);
+    expect(pageForAnchoredPosition(a, 1800, 7200, 774)).toBe(19);
+    expect(pageForAnchoredPosition(a, 4800, 7200, 774)).toBeCloseTo(Math.floor(26 + (2400 / 4800) * (773 - 26)), 0);
+    expect(pageForAnchoredPosition(a, 7200, 7200, 774)).toBe(773);
+    let prev = -1;
+    for (let pos = 0; pos <= 7200; pos += 60) {
+      const p = pageForAnchoredPosition(a, pos, 7200, 774);
+      expect(p).toBeGreaterThanOrEqual(prev); // monotone
+      prev = p;
+    }
+    expect(prev).toBe(773); // reached the last page by the end
+    // Reverse direction mirrors it.
+    expect(positionForAnchoredPage(a, 0, 774, 7200)).toBe(0);
+    expect(positionForAnchoredPage(a, 773, 774, 7200)).toBe(7200);
+  });
   test("normalizeAnchors sorts, drops junk and keeps only monotone pages", () => {
     const n = normalizeAnchors([
       { pos: 200, page: 5 }, { pos: 100, page: 9 }, { pos: 300, page: 7 }, { pos: -1, page: 1 }, { pos: 400 },
