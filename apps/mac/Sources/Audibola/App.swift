@@ -65,8 +65,12 @@ struct AudibolaApp: App {
 
     // Native Preferences window (⌘,) — replaced the Settings sidebar tab.
     // (SwiftUI.Settings — our own `Settings` model class shadows the name.)
+    // NOTE: scenes don't inherit .environment() from the WindowGroup — the
+    // Settings window crashed on open without injecting these explicitly.
     SwiftUI.Settings {
       SettingsScreen()
+        .environment(store)
+        .environment(player)
     }
 
     // Music.app-style Now Playing item in the system menu bar.

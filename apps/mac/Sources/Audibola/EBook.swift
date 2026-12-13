@@ -558,38 +558,39 @@ final class ReaderModel {
     guard p.duration > 0 else { return 0 }
     return EbookSync.pageFor(anchors, position: p.position, duration: p.duration, pageCount: pageCount)
   }
-  /// Follow the voice: page turns itself while audio plays.
+  /// Follow the voice: page turns itself while audio plays. Paused audio or a
+  /// manual turn SUSPENDS following — the reader is for browsing whole pages
+  /// too, not only read-along.
   func followAudio() {
+    guard PlayerModel.shared.isPlaying else { return }
     if Date() < manualHoldUntil { return }
     let ap = audioPage()
     if ap != currentPage { currentPage = ap }
   }
-  /// "Jump to the audio position" — drop the hold and re-sync.
-  func jumpToAudio() {
+  /// Pressing play means "read along" again — clear the browsing hold.
+  func playStateChanged(playing: Bool) {
+    guard playing else { return }
     manualHoldUntil = .distantPast
     followAudio()
   }
-  /// User turned a page → move the audio there AND remember the pairing.
+  /// "Jump to the audio position" — drop the hold and re-sync.
+  func jumpToAudio() {
+    manualHoldUntil = .distantPast
+    let ap = audioPage()
+    if ap != currentPage { currentPage = ap }
+  }
+  /// User turned a page. That is browsing FIRST; only while the audio of THIS
+  /// book actually plays does it also mean "sync": record the anchor, move and
+  /// seek the audio. Paused turns never hijack the audio position.
   func userTurned(to page: Int, store: LibraryStore, player: PlayerModel) {
-    manualHoldUntil = Date().addingTimeInterval(2)
+    manualHoldUntil = .distantFuture
     currentPage = page
-    guard let bookId else { return }
-    let activePlayer = player.bookId == bookId && player.duration > 0 ? player.duration : nil
-    if let dur = activePlayer {
-      let pos = EbookSync.positionFor(anchors, page: page, pageCount: pageCount, duration: dur)
-      anchors = EbookSync.add(anchors, pos: pos, page: page)
-      EbookSync.save(anchors, to: EbookLibrary.shared.syncURL(for: bookId))
-      player.seek(to: pos)
-      store.checkpoint(id: bookId, position: pos, duration: dur, trackIndex: player.trackIndex, finished: false)
-    } else if var e = store.entry(bookId),
-              let prog = asDict(e["progress"]),
-              let dur = asNum(prog["duration"]), dur > 0 {
-      // Not currently playing this book: just move the saved position.
-      let pos = EbookSync.positionFor(anchors, page: page, pageCount: pageCount, duration: dur)
-      anchors = EbookSync.add(anchors, pos: pos, page: page)
-      EbookSync.save(anchors, to: EbookLibrary.shared.syncURL(for: bookId))
-      store.checkpoint(id: bookId, position: pos, duration: dur, trackIndex: 0, finished: false)
-    }
+    guard let bookId, player.isPlaying, player.bookId == bookId, player.duration > 0 else { return }
+    let pos = EbookSync.positionFor(anchors, page: page, pageCount: pageCount, duration: player.duration)
+    anchors = EbookSync.add(anchors, pos: pos, page: page)
+    EbookSync.save(anchors, to: EbookLibrary.shared.syncURL(for: bookId))
+    player.seek(to: pos)
+    store.checkpoint(id: bookId, position: pos, duration: player.duration, trackIndex: player.trackIndex, finished: false)
   }
 
   // MARK: file loading (off the main thread)
@@ -819,6 +820,9 @@ struct ReaderOverlay: View {
     .onChange(of: player.position) { _, _ in
       if case .ready = model.state { model.followAudio() }
     }
+    .onChange(of: player.isPlaying) { _, playing in
+      model.playStateChanged(playing: playing)
+    }
     .focusable()
     .focusEffectDisabled()
     .onKeyPress(.leftArrow) { turn(model.currentPage - 1); return .handled }
@@ -873,6 +877,17 @@ struct ReaderOverlay: View {
             .frame(minWidth: 120)
           Button { turn(model.currentPage + 1) } label: { Image(systemName: "chevron.forward") }
             .disabled(model.currentPage >= model.pageCount - 1)
+          Menu {
+            ForEach(Array(model.chapters.enumerated()), id: \.offset) { _, c in
+              Button(c.title.isEmpty ? "Page \(c.page + 1)" : c.title) { turn(c.page) }
+            }
+          } label: {
+            Text(model.chapterTitle.isEmpty ? "Chapters" : model.chapterTitle)
+              .font(.callout)
+              .lineLimit(1)
+          }
+          .disabled(model.chapters.isEmpty)
+          .help("Jump to any chapter")
           Spacer()
           Button("Find another edition…") { finding = true }
             .font(.callout)

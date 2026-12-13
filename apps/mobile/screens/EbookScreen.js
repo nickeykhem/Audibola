@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, TouchableOpacity, ScrollView, StyleSheet, TextInput, ActivityIndicator, Linking } from "react-native";
+import { View, Text, TouchableOpacity, ScrollView, StyleSheet, TextInput, ActivityIndicator, Linking, Modal } from "react-native";
 import { useProgress, useActiveMediaItem } from "@rntp/player";
 import * as DocumentPicker from "expo-document-picker";
 import { theme } from "../src/theme";
@@ -46,6 +46,7 @@ export default function EbookScreen({ nav, params = {} }) {
   const [getting, setGetting] = useState(null); // key -> status text
   const [error, setError] = useState("");
   const [chapters, setChapters] = useState([]);
+  const [toc, setToc] = useState(false);
   const holdUntil = useRef(0);
   const anchorsRef = useRef([]);
   const saveTimer = useRef(null);
@@ -78,11 +79,27 @@ export default function EbookScreen({ nav, params = {} }) {
     setPage((prev) => (prev === p ? prev : p));
   }, [progress.position, progress.isPlaying, state, pages.length]);
 
+  // Pressing play means "read along" again — drop the browsing hold.
+  useEffect(() => {
+    if (progress.isPlaying) holdUntil.current = 0;
+  }, [progress.isPlaying]);
+
+  // "Sync to audio": jump the view back to wherever the narrator is.
+  function syncToAudio() {
+    holdUntil.current = 0;
+    if (progress.duration > 0 && pages.length) {
+      setPage(pageForAnchoredPosition(anchorsRef.current, progress.position, progress.duration, pages.length));
+    }
+  }
+
   async function turnTo(next) {
     if (next < 0 || next >= pages.length) return;
-    holdUntil.current = Date.now() + MANUAL_HOLD_MS;
+    // Manual navigation is BROWSING: it suspends auto-follow until play
+    // resumes or Sync-to-audio is tapped, and only steers the audio while it
+    // actually plays (paused page turns never hijack the audio position).
+    holdUntil.current = Infinity;
     setPage(next);
-    if (progress.duration > 0) {
+    if (progress.isPlaying && progress.duration > 0) {
       const pos = positionForAnchoredPage(anchorsRef.current, next, pages.length, progress.duration);
       // The reader turning a page by hand IS the calibration point.
       anchorsRef.current = addAnchor(anchorsRef.current, pos, next);
@@ -165,11 +182,43 @@ export default function EbookScreen({ nav, params = {} }) {
         </View>
 
         <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageBody}>
-          {chapterForPage(chapters, page) ? (
-            <Text style={styles.chapterLabel} numberOfLines={1}>{chapterForPage(chapters, page)}</Text>
+          {chapters.length > 0 ? (
+            <TouchableOpacity style={styles.chapterLabel} onPress={() => setToc(true)}>
+              <Text style={styles.chapterLabelT} numberOfLines={1}>{chapterForPage(chapters, page) || "Chapters"} ▾</Text>
+            </TouchableOpacity>
           ) : null}
           <Text style={[styles.pageText, { fontSize, lineHeight: fontSize * 1.55 }]} selectable>{pages[page]}</Text>
         </ScrollView>
+
+        <Modal visible={toc} animationType="slide" onRequestClose={() => setToc(false)}>
+          <View style={[styles.wrap, { paddingTop: topPad }]}>
+            <View style={styles.headRow}>
+              <TouchableOpacity onPress={() => setToc(false)} style={styles.backRow}>
+                <ChevronIcon dir="left" size={18} color={theme.accent} />
+                <Text style={styles.back}>Back</Text>
+              </TouchableOpacity>
+              <Text style={styles.brand}>Chapters</Text>
+              <View style={styles.headSide} />
+            </View>
+            <ScrollView style={{ flex: 1 }}>
+              {chapters.map((c, i) => {
+                const on = c.page <= page && (i === chapters.length - 1 || chapters[i + 1].page > page);
+                return (
+                  <TouchableOpacity
+                    key={`${i}:${c.page}`}
+                    style={styles.tocRow}
+                    onPress={() => { setToc(false); turnTo(c.page); }}
+                  >
+                    <Text style={[styles.tocRowT, on && styles.tocRowOn]} numberOfLines={1}>
+                      {c.title || `Page ${c.page + 1}`}
+                    </Text>
+                    <Text style={styles.tocPageT}>{c.page + 1}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </Modal>
 
         <View style={styles.controls}>
           <View style={styles.pageRow}>
@@ -181,12 +230,17 @@ export default function EbookScreen({ nav, params = {} }) {
               <Text style={[styles.pageBtnText, page >= pages.length - 1 && styles.dim]}>Next ›</Text>
             </TouchableOpacity>
           </View>
-          <TouchableOpacity
-            style={styles.findLink}
-            onPress={() => { setState("none"); setResults(null); runSearch(""); }}
-          >
-            <Text style={styles.findLinkText}>Find another edition…</Text>
-          </TouchableOpacity>
+          <View style={styles.linkRow}>
+            <TouchableOpacity style={styles.findLink} onPress={syncToAudio}>
+              <Text style={styles.findLinkText}>⇄ Sync to audio</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.findLink}
+              onPress={() => { setState("none"); setResults(null); runSearch(""); }}
+            >
+              <Text style={styles.findLinkText}>Find another edition…</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
     );
@@ -306,8 +360,13 @@ const styles = StyleSheet.create({
   pageBtnText: { color: theme.text, fontSize: 15, fontWeight: "600" },
   dim: { opacity: 0.35 },
   pageLabel: { color: theme.dim, fontSize: 13, fontWeight: "600" },
-  findLink: { alignSelf: "center", marginTop: 10 },
+  findLink: { marginTop: 10, paddingHorizontal: 14 },
   findLinkText: { color: theme.accent, fontSize: 13, fontWeight: "600" },
+  linkRow: { flexDirection: "row", justifyContent: "center", alignItems: "center", flexWrap: "wrap" },
+  tocRow: { flexDirection: "row", alignItems: "center", paddingVertical: 12, paddingHorizontal: 18, gap: 12, borderBottomWidth: 1, borderBottomColor: theme.border },
+  tocRowT: { color: theme.sub, fontSize: 15, flex: 1 },
+  tocRowOn: { color: theme.accent, fontWeight: "700" },
+  tocPageT: { color: theme.dim, fontSize: 12 },
   empty: { color: theme.dim, fontSize: 14, marginBottom: 10 },
   emptyBig: { color: theme.dim, fontSize: 16, marginTop: 20, textAlign: "center" },
   searchRow: { flexDirection: "row", gap: 8, marginBottom: 10 },
@@ -318,7 +377,8 @@ const styles = StyleSheet.create({
   searchBtn: { backgroundColor: theme.accent, borderRadius: 10, paddingHorizontal: 16, justifyContent: "center" },
   searchBtnText: { color: "#fff", fontSize: 14, fontWeight: "700" },
   results: { flex: 1 },
-  chapterLabel: { color: theme.dim, fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 8 },
+  chapterLabel: { alignSelf: "flex-start", marginBottom: 8, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 10, backgroundColor: theme.chip },
+  chapterLabelT: { color: theme.dim, fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.6 },
   browserRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 10 },
   importChip: { backgroundColor: theme.accent, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 7 },
   importChipText: { color: "#fff", fontSize: 13, fontWeight: "800" },
