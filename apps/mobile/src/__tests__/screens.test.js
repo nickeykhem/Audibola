@@ -32,6 +32,7 @@ jest.mock("../player", () => ({
   seekBy: jest.fn(async () => {}), skipToIndex: jest.fn(async () => {}), setRate: jest.fn(async () => {}),
   setSleep: jest.fn(async () => {}), retryPlayback: jest.fn(async () => {}), closeBook: jest.fn(async () => {}),
   loadBook: jest.fn(async () => {}), resumeOrLoad: jest.fn(async () => {}), playFrom: jest.fn(async () => {}),
+  checkpointPlayback: jest.fn(async () => {}),
 }));
 
 jest.mock("../chapters/index", () => ({ ...jest.requireActual("../chapters/index"), embeddedChapters: jest.fn(async () => null) }));
@@ -1018,4 +1019,12 @@ test("discover: Goodreads failure shows an honest shelf error card (no ABB fallb
   expect(await screen.findByText("Couldn’t reach Goodreads")).toBeTruthy();
   expect(screen.getByText("Try again")).toBeTruthy();
   require("../../screens/SearchScreen").__resetFeedForTests();
+});
+
+test("read along: ebook screen renders with no ebook and offers the search", async () => {
+  const EbookScreen = require("../../screens/EbookScreen").default;
+  await render(<EbookScreen nav={nav} params={{ book: { id: "eb1", title: "Sleep Book" } }} />);
+  expect(await screen.findByText("Find eBook")).toBeTruthy();
+  expect(screen.getByText(/No ebook for “Sleep Book”/)).toBeTruthy();
+  expect(screen.getByPlaceholderText("Sleep Book")).toBeTruthy();
 });

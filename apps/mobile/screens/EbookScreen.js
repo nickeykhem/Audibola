@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { View, Text, TouchableOpacity, ScrollView, StyleSheet, TextInput, ActivityIndicator } from "react-native";
-import { useProgress } from "@rntp/player";
+import { useProgress, useActiveMediaItem } from "@rntp/player";
 import { theme } from "../src/theme";
-import { useActiveMediaItem, seekTo, checkpointPlayback } from "../src/player";
+import { seekTo, checkpointPlayback } from "../src/player";
 import { useScreenPad } from "../src/layout";
 import { ChevronIcon } from "../src/icons";
 import {
