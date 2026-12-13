@@ -250,9 +250,26 @@ export async function importEbookFile(bookId, fileUri, fileName) {
 
 // MARK: storage
 
+// Small stable hash so long book ids get short, deterministic folder names.
+function fnv1a32Hex(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
 export function ebookDirFor(bookId) {
   const key = bytesToB64url(utf8Bytes(String(bookId))).replace(/=/g, "");
-  return `${FileSystem.documentDirectory}ebooks/${key}/`;
+  // ABB/TorBox book ids are themselves long base64 blobs; base64-ing them
+  // again made ~700-char folder names, which Android (255-byte file names)
+  // rejects with "Location … is not valid". Hash anything long — short ids
+  // keep their readable form.
+  if (key.length <= 120) {
+    return `${FileSystem.documentDirectory}ebooks/${key}/`;
+  }
+  return `${FileSystem.documentDirectory}ebooks/x${key.slice(0, 4)}${fnv1a32Hex(key)}/`;
 }
 
 // The reading file for a book (epub beats txt beats pdf).

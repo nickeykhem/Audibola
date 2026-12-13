@@ -293,4 +293,15 @@ describe("ebook storage paths", () => {
     expect(a).toMatch(/^[A-Za-z0-9:/_.-]+$/); // no ?=& or unicode on the path
     expect(ebookDirFor("other")).not.toBe(a);
   });
+
+  test("long ABB/TorBox ids get short hash folders (Android 255-byte cap)", () => {
+    const longId = "tbab:" + "eyJqaWQiOiJtbWN3NGRlZC00NGY4LTQ1ZTgtYmY2MmU0MTczNzFkZEYyNmYmG44".repeat(12); // ~560 chars
+    const dir = ebookDirFor(longId);
+    const folder = dir.replace("file:///data/docs/ebooks/", "").replace(/\/$/, "");
+    expect(folder.length).toBeLessThanOrEqual(20);
+    expect(folder.startsWith("x")).toBe(true);
+    expect(ebookDirFor(longId)).toBe(dir); // deterministic
+    expect(ebookDirFor(longId + "x")).not.toBe(dir); // id-sensitive
+    expect(ebookDirFor("short-id")).toContain("/ebooks/c2hvcnQtaWQ/".replace(/\/$/, "")); // short ids stay readable
+  });
 });
