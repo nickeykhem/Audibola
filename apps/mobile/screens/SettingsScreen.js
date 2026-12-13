@@ -230,12 +230,37 @@ export default function SettingsScreen({ nav }) {
   async function installApk(info) {
     try {
       setStatus("Downloading update…");
-      const to = FileSystem.cacheDirectory + `audibola-${info.latestVersion}.apk`;
-      const dl = await FileSystem.downloadAsync(info.apkUrl, to);
+      // Save into the shared Downloads folder (visible in the Files app) so the
+      // APK survives even if the in-app installer never appears; fall back to
+      // the cache on old Androids that refuse the write.
+      const name = `audibola-${info.latestVersion}.apk`;
+      const Downloads = "file:///storage/emulated/0/Downloads/";
+      let to = null;
+      let dl = null;
+      try {
+        await FileSystem.makeDirectoryAsync(Downloads, { intermediates: true });
+        await FileSystem.deleteAsync(Downloads + name, { idempotent: true });
+        to = Downloads + name;
+        dl = await FileSystem.downloadAsync(info.apkUrl, to);
+      } catch (e) {
+        to = null;
+      }
+      if (!to || !dl || dl.status !== 200) {
+        to = FileSystem.cacheDirectory + name;
+        await FileSystem.deleteAsync(to, { idempotent: true });
+        dl = await FileSystem.downloadAsync(info.apkUrl, to);
+      }
       if (!dl || dl.status !== 200) {
         setStatus("Download failed — try again.");
         return;
       }
+      if (typeof dl.totalBytes === "number" && dl.totalBytes < 1024 * 1024) {
+        // A real APK is ~40 MB; a few bytes means we saved an error page, which
+        // is exactly what makes the installer silently do nothing.
+        setStatus("Download looks broken (file too small) — try again.");
+        return;
+      }
+      const inDownloads = String(to).startsWith(Downloads);
       const contentUri = await FileSystem.getContentUriAsync(dl.uri);
       // Android gates installs per LAUNCHING app ("Install unknown apps" for
       // Audibola itself — separate from the browser's allowance). If it isn't
@@ -245,7 +270,8 @@ export default function SettingsScreen({ nav }) {
         IntentLauncher.startActivityAsync("android.settings.MANAGE_UNKNOWN_APP_SOURCES", {
           data: "package:com.bustaudio.app",
         }).catch(() => setStatus("Android wouldn't open that setting."));
-      Alert.alert("Downloaded", `Install Audibola ${info.latestVersion}? The app will restart. If Android blocks the install, allow installs for Audibola once and retry.`, [
+      const where = inDownloads ? `Saved as ${name} in your Downloads folder.` : `Saved in the app cache as ${name}.`;
+      Alert.alert("Downloaded", `Install Audibola ${info.latestVersion}? The app will restart. ${where} If nothing opens, tap the file in Files — if Android blocks it, allow installs for Audibola once and retry.`, [
         { text: "Cancel", style: "cancel" },
         { text: "Allow installs", onPress: openInstallPermission },
         {
@@ -254,8 +280,8 @@ export default function SettingsScreen({ nav }) {
             IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
               data: contentUri,
               type: "application/vnd.android.package-archive",
-              flags: 0x10000000, // FLAG_GRANT_READ_URI_PERMISSION for the installer
-            }).catch(() => setStatus("Android wouldn't open the installer.")),
+              flags: 0x18000000, // GRANT_READ_URI_PERMISSION | NEW_TASK (some OEMs silently drop installs without NEW_TASK)
+            }).catch(() => setStatus("Installer wouldn't open — tap the file in Downloads.")),
         },
       ]);
     } catch (e) {
