@@ -256,7 +256,7 @@ function Application() {
         />
       )}
       {startupWarnings.length > 0 ? <StartupNotice key={startupWarnings[0].stage} warning={startupWarnings[0]} onRetry={retryStartup} onResolve={clearStartupWarning} onDismiss={clearStartupWarning} topInset={bannerVisible ? 0 : STATUS_PAD} /> : null}
-      <LayoutContext.Provider value={{ screenTopPad: bannerVisible || startupWarnings.length > 0 ? 12 : STATUS_PAD + 12 }}>
+      <LayoutContext.Provider value={{ screenTopPad: bannerVisible || startupWarnings.length > 0 ? 12 : STATUS_PAD + 12, screenBottomPad: showMini ? 74 : 0 }}>
         <View style={{ flex: 1 }}>
           <Screen nav={nav} params={top.params || {}} />
           {showMini && <MiniPlayer nav={nav} />}

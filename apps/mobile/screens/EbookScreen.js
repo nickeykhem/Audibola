@@ -4,7 +4,7 @@ import { useProgress, useActiveMediaItem } from "@rntp/player";
 import * as DocumentPicker from "expo-document-picker";
 import { theme } from "../src/theme";
 import { seekTo, checkpointPlayback } from "../src/player";
-import { useScreenPad } from "../src/layout";
+import { useScreenPad, useScreenBottomPad } from "../src/layout";
 import { ChevronIcon } from "../src/icons";
 import {
   getEbookFile,
@@ -30,6 +30,7 @@ const SOURCE_LABELS = { gutenberg: "Project Gutenberg", internetArchive: "Intern
 
 export default function EbookScreen({ nav, params = {} }) {
   const topPad = useScreenPad();
+  const bottomPad = useScreenBottomPad();
   const active = useActiveMediaItem();
   const book = params.book || null;
   const bookId = (book && book.id) || (active && active.id) || null;
@@ -181,14 +182,19 @@ export default function EbookScreen({ nav, params = {} }) {
           </View>
         </View>
 
-        <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageBody}>
-          {chapters.length > 0 ? (
-            <TouchableOpacity style={styles.chapterLabel} onPress={() => setToc(true)}>
-              <Text style={styles.chapterLabelT} numberOfLines={1}>{chapterForPage(chapters, page) || "Chapters"} ▾</Text>
-            </TouchableOpacity>
-          ) : null}
-          <Text style={[styles.pageText, { fontSize, lineHeight: fontSize * 1.55 }]} selectable>{pages[page]}</Text>
-        </ScrollView>
+        <View style={styles.pageWrap}>
+          <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageBody}>
+            {chapters.length > 0 ? (
+              <TouchableOpacity style={styles.chapterLabel} onPress={() => setToc(true)}>
+                <Text style={styles.chapterLabelT} numberOfLines={1}>{chapterForPage(chapters, page) || "Chapters"} ▾</Text>
+              </TouchableOpacity>
+            ) : null}
+            <Text style={[styles.pageText, { fontSize, lineHeight: fontSize * 1.55 }]} selectable>{pages[page]}</Text>
+          </ScrollView>
+          {/* E-reader edges: tap the left/right strip to turn pages. */}
+          <TouchableOpacity style={styles.edgeLeft} onPress={() => turnTo(page - 1)} disabled={page === 0} />
+          <TouchableOpacity style={styles.edgeRight} onPress={() => turnTo(page + 1)} disabled={page >= pages.length - 1} />
+        </View>
 
         <Modal visible={toc} animationType="slide" onRequestClose={() => setToc(false)}>
           <View style={[styles.wrap, { paddingTop: topPad }]}>
@@ -220,7 +226,7 @@ export default function EbookScreen({ nav, params = {} }) {
           </View>
         </Modal>
 
-        <View style={styles.controls}>
+        <View style={[styles.controls, { paddingBottom: 16 + bottomPad }]}>
           <View style={styles.pageRow}>
             <TouchableOpacity style={styles.pageBtn} disabled={page === 0} onPress={() => turnTo(page - 1)}>
               <Text style={[styles.pageBtnText, page === 0 && styles.dim]}>‹ Prev</Text>
@@ -377,7 +383,10 @@ const styles = StyleSheet.create({
   searchBtn: { backgroundColor: theme.accent, borderRadius: 10, paddingHorizontal: 16, justifyContent: "center" },
   searchBtnText: { color: "#fff", fontSize: 14, fontWeight: "700" },
   results: { flex: 1 },
-  chapterLabel: { alignSelf: "flex-start", marginBottom: 8, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 10, backgroundColor: theme.chip },
+  pageWrap: { flex: 1 },
+  edgeLeft: { position: "absolute", left: 0, top: 0, bottom: 0, width: 46 },
+  edgeRight: { position: "absolute", right: 0, top: 0, bottom: 0, width: 46 },
+  chapterLabel: { alignSelf: "flex-start", marginBottom: 8, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 10, backgroundColor: theme.card },
   chapterLabelT: { color: theme.dim, fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.6 },
   browserRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 10 },
   importChip: { backgroundColor: theme.accent, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 7 },

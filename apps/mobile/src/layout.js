@@ -14,9 +14,14 @@ export function tabBarMetrics(bottomInset) {
 
 // App.js sets screenTopPad to a small value while an update banner is showing
 // (the banner already clears the status bar), and STATUS_PAD + 12 otherwise.
-export const LayoutContext = createContext({ screenTopPad: STATUS_PAD + 12 });
+export const LayoutContext = createContext({ screenTopPad: STATUS_PAD + 12, screenBottomPad: 0 });
 
 // Top padding a screen should apply to sit below the status bar / update banner.
 export function useScreenPad() {
   return useContext(LayoutContext).screenTopPad;
+}
+
+// Bottom space a screen must reserve while the mini-player floats over it.
+export function useScreenBottomPad() {
+  return useContext(LayoutContext).screenBottomPad || 0;
 }
