@@ -230,22 +230,25 @@ export default function SettingsScreen({ nav }) {
   async function installApk(info) {
     try {
       setStatus("Downloading update…");
-      // Save into the shared Downloads folder (visible in the Files app) so the
-      // APK survives even if the in-app installer never appears; fall back to
-      // the cache on old Androids that refuse the write.
+      // Save into the SHARED Downloads folder so the APK survives and can be
+      // tapped in the Files app. The real directory is "Download" (singular) —
+      // creating a NEW top-level folder ("Downloads") is blocked under scoped
+      // storage, which is why earlier builds quietly fell back to the cache.
+      // No mkdir: write straight into the existing folder, try each candidate.
       const name = `audibola-${info.latestVersion}.apk`;
-      const Downloads = "file:///storage/emulated/0/Downloads/";
+      const candidates = ["file:///storage/emulated/0/Download/", "file:///storage/emulated/0/Downloads/"];
       let to = null;
       let dl = null;
-      try {
-        await FileSystem.makeDirectoryAsync(Downloads, { intermediates: true });
-        await FileSystem.deleteAsync(Downloads + name, { idempotent: true });
-        to = Downloads + name;
-        dl = await FileSystem.downloadAsync(info.apkUrl, to);
-      } catch (e) {
-        to = null;
+      for (const dir of candidates) {
+        try {
+          await FileSystem.deleteAsync(dir + name, { idempotent: true });
+          const r = await FileSystem.downloadAsync(info.apkUrl, dir + name);
+          if (r && r.status === 200) { to = dir + name; dl = r; break; }
+        } catch (e) {
+          // this location refused the write — try the next
+        }
       }
-      if (!to || !dl || dl.status !== 200) {
+      if (!to) {
         to = FileSystem.cacheDirectory + name;
         await FileSystem.deleteAsync(to, { idempotent: true });
         dl = await FileSystem.downloadAsync(info.apkUrl, to);
@@ -260,7 +263,7 @@ export default function SettingsScreen({ nav }) {
         setStatus("Download looks broken (file too small) — try again.");
         return;
       }
-      const inDownloads = String(to).startsWith(Downloads);
+      const inDownloads = candidates.some((dir) => String(to).startsWith(dir));
       const contentUri = await FileSystem.getContentUriAsync(dl.uri);
       // Android gates installs per LAUNCHING app ("Install unknown apps" for
       // Audibola itself — separate from the browser's allowance). If it isn't
