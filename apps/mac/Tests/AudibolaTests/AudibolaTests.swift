@@ -158,4 +158,71 @@ final class AudibolaTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: tmp) }
     XCTAssertNil(EbookLibrary.shared.importFile(tmp, for: "test:\(UUID().uuidString)"))
   }
+
+  // MARK: smart sync (mirrors the mobile tests)
+
+  func testAnchoredPageForFallsBackToProportional() {
+    XCTAssertEqual(EbookSync.pageFor([], position: 50, duration: 100, pageCount: 10), 5)
+    XCTAssertEqual(EbookSync.positionFor([], page: 5, pageCount: 10, duration: 100), 55, accuracy: 0.001)
+  }
+
+  func testAnchorsBendTheMapBothWays() {
+    let a = [SyncAnchor(pos: 1000, page: 10), SyncAnchor(pos: 2000, page: 20)]
+    XCTAssertEqual(EbookSync.pageFor(a, position: 1000, duration: 9999, pageCount: 100), 10)
+    XCTAssertEqual(EbookSync.pageFor(a, position: 1500, duration: 9999, pageCount: 100), 15)
+    XCTAssertEqual(EbookSync.pageFor(a, position: 2000, duration: 9999, pageCount: 100), 20)
+    XCTAssertEqual(EbookSync.positionFor(a, page: 15, pageCount: 100, duration: 9999), 1500, accuracy: 0.001)
+  }
+
+  func testNormalizeAnchorsSortsDropsJunkKeepsMonotone() {
+    let n = EbookSync.normalize([
+      SyncAnchor(pos: 200, page: 5), SyncAnchor(pos: 100, page: 9), SyncAnchor(pos: 300, page: 7),
+      SyncAnchor(pos: -1, page: 1),
+    ])
+    XCTAssertEqual(n, [SyncAnchor(pos: 100, page: 9)])
+  }
+
+  func testAddAnchorDedupsAndThins() {
+    var a = [SyncAnchor(pos: 100, page: 5)]
+    a = EbookSync.add(a, pos: 110, page: 6) // near-duplicate
+    XCTAssertEqual(a, [SyncAnchor(pos: 100, page: 5)])
+    a = EbookSync.add(a, pos: 5000, page: 50)
+    XCTAssertEqual(a.count, 2)
+    for i in 0..<40 { a = EbookSync.add(a, pos: 6000 + Double(i * 60), page: 60 + i) }
+    XCTAssertLessThanOrEqual(a.count, 12)
+    XCTAssertEqual(a.last, SyncAnchor(pos: 6000 + 39 * 60, page: 99))
+  }
+
+  func testAnchorsRoundTripThroughSyncJSON() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-\(UUID().uuidString)")
+    let url = dir.appendingPathComponent("sync.json")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let anchors = [SyncAnchor(pos: 1, page: 2)]
+    EbookSync.save(anchors, to: url)
+    XCTAssertEqual(EbookSync.load(from: url), anchors)
+  }
+
+  func testChapterPagesFromHeadingsWithTocNumbering() {
+    let pages = ["FRONT\nx", "CHAPTER 1\nOnce upon", "middle", "CHAPTER 2\nThen"]
+    let chs = EbookChapters.withPages(pages, [
+      EpubChapter(title: "Front", offset: 0),
+      EpubChapter(title: "Chapter 1", offset: 10),
+      EpubChapter(title: "Chapter 2", offset: 200),
+    ])
+    XCTAssertEqual(chs.map(\.page), [0, 1, 3])
+    XCTAssertEqual(EbookChapters.titleForPage(chs, 2), "Chapter 1")
+    XCTAssertEqual(EbookChapters.titleForPage(chs, 99), "Chapter 2")
+  }
+
+  func testChapterMatcherSkipsContentsAndDigitTraps() {
+    // A contents page lists the chapters; "Chapter 12" must not answer "Chapter 1".
+    let contents = (1...20).map { "\($0). Chapter \($0)" }.joined(separator: "\n")
+    let pages = [contents, "PROLOGUE\nOnce", "CHAPTER 12\nDeep", "CHAPTER 1\nStart"]
+    let chs = EbookChapters.withPages(pages, [
+      EpubChapter(title: "1. Chapter 1", offset: 100),
+      EpubChapter(title: "12. Chapter 12", offset: 50),
+    ])
+    XCTAssertEqual(chs[1].page, 2) // Chapter 12 finds its own page
+    XCTAssertEqual(chs[0].page, 3) // Chapter 1 skips the CHAPTER 12 trap
+  }
 }

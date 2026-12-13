@@ -377,8 +377,10 @@ export function pickSpineHrefs(opfXml) {
   return hrefs;
 }
 
-// EPUB base64 string → plain text (spine order, chapter headings kept).
-export async function epubTextFromBase64(b64) {
+// EPUB base64 → { text, chapters: [{title, offset}] } in spine order.
+// Chapter titles come from toc.ncx when present (per-file src → label),
+// else from the first <h1>/<h2>/<title> of each spine file.
+export async function epubFromBase64(b64) {
   const zip = await JSZip.loadAsync(b64, { base64: true });
   // container.xml points at the OPF; fall back to any .opf.
   let opfPath = null;
@@ -396,8 +398,10 @@ export async function epubTextFromBase64(b64) {
   const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/")) : "";
   const opf = await zip.file(opfPath).async("string");
   const hrefs = pickSpineHrefs(opf);
+  const tocByHref = await parseTocByHref(zip, opfDir);
 
   let book = "";
+  const chapters = [];
   for (const href of hrefs) {
     // Chapters live relative to the OPF folder; normalize ../ and ./ segments.
     const joined = (opfDir ? `${opfDir}/${href}` : href).split("/");
@@ -406,7 +410,8 @@ export async function epubTextFromBase64(b64) {
       if (part === "..") stack.pop();
       else if (part !== "." && part !== "") stack.push(part);
     }
-    const f = zip.file(stack.join("/"));
+    const path = stack.join("/");
+    const f = zip.file(path);
     if (!f) continue;
     const html = await f.async("string");
     const hMatch = html.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/i);
@@ -415,11 +420,81 @@ export async function epubTextFromBase64(b64) {
     const heading = decodeEntities(rawHeading.replace(/<[^>]+>/g, "")).trim();
     const body = stripHtml(html);
     if (body.length <= 40) continue;
-    if (heading && heading.length < 90) book += `\n\n${heading.toUpperCase()}\n\n`;
+    // Always break between spine files, or the previous file's last line
+    // glues onto the next file's opening "Chapter N" line.
+    if (book.length && !/\n\n$/.test(book)) book += book.endsWith("\n") ? "\n" : "\n\n";
+    const start = book.length;
+    // Many converted epubs use the raw file name (C3P, c7K…) as the <h1>;
+    // that's not a heading, skip inserting it. The toc label still names it.
+    const junkHeading = heading.length <= 6 && !/\s/.test(heading) && !/^part\b/i.test(heading);
+    if (heading && heading.length < 90 && !junkHeading) book += `\n\n${heading.toUpperCase()}\n\n`;
     book += body;
+    const title = tocByHref[path] || (heading.length < 90 ? heading : "");
+    // Some converted epubs name even the toc entries after the file id
+    // ("cS", "C3P") — not a chapter title, skip the entry.
+    const junkTitle = title.length <= 6 && !/\s/.test(title);
+    if (title && !junkTitle) chapters.push({ title, offset: start });
   }
   if (book.length <= 200) throw new Error("epub had no readable text");
-  return book;
+  // Chapter offsets must increase; keep the first entry per position.
+  const mono = [];
+  for (const c of chapters) {
+    if (!mono.length || c.offset > mono[mono.length - 1].offset) mono.push(c);
+  }
+  return { text: book, chapters: mono };
+}
+
+// toc.ncx (and EPUB3 nav.xhtml) → { spinePath: "Chapter 12 …" }.
+async function parseTocByHref(zip, opfDir) {
+  let ncxPath = null;
+  zip.forEach((p) => { if (!ncxPath && p.toLowerCase().endsWith(".ncx")) ncxPath = p; });
+  const out = {};
+  if (ncxPath) {
+    const xml = await zip.file(ncxPath).async("string");
+    const blocks = xml.match(/<navPoint[\s\S]*?<\/navPoint>/gi) || [];
+    for (const b of blocks) {
+      const label = (b.match(/<text>([\s\S]*?)<\/text>/i) || [])[1];
+      let src = (b.match(/<content[^>]*\bsrc="([^"#]+)/i) || [])[1];
+      if (!label || !src) continue;
+      src = decodeEntities(src);
+      // Resolve relative to the NCX's folder (usually the OPF folder).
+      const ncxDir = ncxPath.includes("/") ? ncxPath.slice(0, ncxPath.lastIndexOf("/")) : opfDir;
+      const parts = (ncxDir ? `${ncxDir}/${src}` : src).split("/");
+      const stack = [];
+      for (const part of parts) {
+        if (part === "..") stack.pop();
+        else if (part !== "." && part !== "") stack.push(part);
+      }
+      const key = stack.join("/");
+      if (!out[key]) out[key] = decodeEntities(label.trim());
+    }
+    return out;
+  }
+  // EPUB3 fallback: nav.xhtml list items (<a href="x.xhtml#frag">Label</a>).
+  let navPath = null;
+  zip.forEach((p) => { if (!navPath && /nav[^\/]*\.x?html$/i.test(p)) navPath = p; });
+  if (navPath) {
+    const html = await zip.file(navPath).async("string");
+    const navDir = navPath.includes("/") ? navPath.slice(0, navPath.lastIndexOf("/")) : opfDir;
+    const re = /<a[^>]*href="([^"#]+)[^"]*"[^>]*>([^<]{2,120})<\/a>/gi;
+    let m;
+    while ((m = re.exec(html))) {
+      const parts = ((navDir ? `${navDir}/${m[1]}` : m[1])).split("/");
+      const stack = [];
+      for (const part of parts) {
+        if (part === "..") stack.pop();
+        else if (part !== "." && part !== "") stack.push(part);
+      }
+      const key = stack.join("/");
+      if (!out[key]) out[key] = decodeEntities(m[2].trim());
+    }
+  }
+  return out;
+}
+
+// Back-compat wrapper (and the simple API the tests use).
+export async function epubTextFromBase64(b64) {
+  return (await epubFromBase64(b64)).text;
 }
 
 // Word-boundary pagination; returns array of page strings.
@@ -449,16 +524,157 @@ export function paginate(text, per = 1400) {
 
 // Load + parse a book's ebook into pages. Returns null when no ebook exists.
 export async function readEbookPages(bookId) {
+  const { pages } = await readEbookMeta(bookId);
+  return pages;
+}
+
+// Same, but also the chapter list with page numbers (epub only).
+export async function readEbookMeta(bookId) {
   const file = await getEbookFile(bookId);
-  if (!file) return null;
+  if (!file) return { pages: null, chapters: [] };
   if (file.ext === "epub") {
     const b64 = await FileSystem.readAsStringAsync(file.uri, { encoding: FileSystem.EncodingType.Base64 });
-    return paginate(await epubTextFromBase64(b64));
+    const { text, chapters } = await epubFromBase64(b64);
+    const pages = paginate(text);
+    return { pages, chapters: chaptersWithPages(pages, chapters) };
   }
   if (file.ext === "txt") {
-    return paginate(await FileSystem.readAsStringAsync(file.uri));
+    return { pages: paginate(await FileSystem.readAsStringAsync(file.uri)), chapters: [] };
   }
-  return null; // pdf: not rendered in-app on the phone yet
+  return { pages: null, chapters: [] }; // pdf: not rendered in-app on the phone yet
+}
+
+// Attach page numbers to chapters: trust a real heading when one exists,
+// otherwise estimate from the chapter's character offset. Heading search is
+// numbering-tolerant: toc "1. Chapter 7" still matches a page heading
+// "CHAPTER 7" (compare alphanumerics only, with leading numbers stripped).
+export function chaptersWithPages(pages, chapters) {
+  const norm = (s) => String(s).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const allLines = pages.map((p) => p.split("\n").map(norm).filter((l) => l.length > 1));
+  // A page listing four or more "N. Chapter…" lines is the table of
+  // contents — its "1. Chapter 1" entries are not headings. A body heading
+  // is the bare form ("CHAPTER 1", no leading number), so match that first.
+  const isContents = (i) =>
+    allLines[i].filter((l) => /^\d+[.):]?CHAPTER/.test(l)).length >= 4;
+  const total = Math.max(1, (chapters.length && chapters[chapters.length - 1].offset) || 1);
+  return (chapters || []).map((c) => {
+    const t = norm(c.title).slice(0, 60);
+    const bare = t.replace(/^\d+/, "");
+    const variants = [bare, t].filter((v) => v.length > 1);
+    let page = -1;
+    for (let pass = 0; pass < 2 && page < 0; pass++) {
+      // pass 0: trust non-contents pages; pass 1: body may start ON a
+      // contents page (only bare-form headings can match there).
+      for (let i = 0; i < pages.length; i++) {
+        if (pass === 0 && isContents(i)) continue;
+        const lines = allLines[i];
+        const use = pass === 1 && bare !== t ? [bare] : variants;
+        if (lines.some((l) => use.some((v) =>
+          // Word-boundary stop: "CHAPTER1" must not match "CHAPTER12".
+          l === v || (l.startsWith(v) && !/\d/.test(l[v.length]))
+        ))) { page = i; break; }
+      }
+    }
+    if (page < 0) page = Math.min(pages.length - 1, Math.floor((c.offset / total) * pages.length));
+    return { ...c, page };
+  });
+}
+
+// The chapter the given page sits in ("" when unknown).
+export function chapterForPage(chaptersWithPages, page) {
+  let title = "";
+  for (const c of chaptersWithPages || []) {
+    if (c.page <= page) title = c.title;
+    else break;
+  }
+  return title;
+}
+
+// MARK: learned sync anchors
+//
+// Proportional sync (same % of the work) drifts because narration, front
+// matter and page density don't scale evenly. Every page the reader turns
+// BY HAND while audio plays is an anchor: "at this audio time, this page".
+// A handful of anchors turns the mapping into a piecewise-linear curve that
+// converges to exact sync — both directions.
+export function normalizeAnchors(list) {
+  const clean = (Array.isArray(list) ? list : [])
+    .filter((a) => a && Number.isFinite(a.pos) && Number.isFinite(a.page) && a.pos >= 0 && a.page >= 0)
+    .map((a) => ({ pos: a.pos, page: Math.floor(a.page) }))
+    .sort((x, y) => x.pos - y.pos || x.page - y.page);
+  const mono = [];
+  for (const a of clean) {
+    if (mono.length && a.page < mono[mono.length - 1].page) continue; // keep monotone
+    if (mono.length && mono[mono.length - 1].page === a.page && mono[mono.length - 1].pos === a.pos) continue;
+    mono.push(a);
+  }
+  return mono;
+}
+
+// Record a manual page turn; thin (keep every other) when too long.
+export function addAnchor(list, pos, page, max = 12) {
+  const next = normalizeAnchors([...list, { pos, page }]);
+  const dedup = [];
+  for (const a of next) {
+    const last = dedup[dedup.length - 1];
+    if (last && Math.abs(last.pos - a.pos) < 30 && Math.abs(last.page - a.page) <= 1) continue;
+    dedup.push(a);
+  }
+  if (dedup.length <= max) return dedup;
+  const stride = Math.ceil(dedup.length / max);
+  return dedup.filter((_, i) => i % stride === 0 || i === dedup.length - 1);
+}
+
+// Audio position → page, honoring anchors; proportional when < 2 anchors.
+export function pageForAnchoredPosition(anchors, position, duration, pageCount, fallback = pageForPosition) {
+  const a = normalizeAnchors(anchors);
+  if (a.length < 2) return fallback(position, duration, pageCount);
+  if (position <= a[0].pos) return clampPage(a[0].page - (a[0].pos - position) * 0.002, pageCount);
+  for (let i = 1; i < a.length; i++) {
+    if (position <= a[i].pos) {
+      const t = (position - a[i - 1].pos) / Math.max(1e-6, a[i].pos - a[i - 1].pos);
+      return clampPage(a[i - 1].page + t * (a[i].page - a[i - 1].page), pageCount);
+    }
+  }
+  const last = a[a.length - 1];
+  return clampPage(last.page + (position - last.pos) * 0.002, pageCount);
+}
+
+// Page → audio position (the reverse direction), same anchors.
+export function positionForAnchoredPage(anchors, page, pageCount, duration, fallback = positionForPage) {
+  const a = normalizeAnchors(anchors);
+  if (a.length < 2) return fallback(page, pageCount, duration);
+  if (page <= a[0].page) return Math.max(0, a[0].pos - (a[0].page - page) * 500);
+  for (let i = 1; i < a.length; i++) {
+    if (page <= a[i].page) {
+      const t = (page - a[i - 1].page) / Math.max(1, a[i].page - a[i - 1].page);
+      return a[i - 1].pos + t * (a[i].pos - a[i - 1].pos);
+    }
+  }
+  const last = a[a.length - 1];
+  return Math.min(duration || Infinity, last.pos + (page - last.page) * 500);
+}
+
+function clampPage(p, pageCount) {
+  return Math.min(pageCount - 1, Math.max(0, Math.floor(p)));
+}
+
+// Anchors live next to the ebook file so they survive restarts.
+export async function loadEbookAnchors(bookId) {
+  try {
+    const raw = await FileSystem.readAsStringAsync(`${ebookDirFor(bookId)}sync.json`);
+    return normalizeAnchors(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveEbookAnchors(bookId, anchors) {
+  try {
+    await FileSystem.writeAsStringAsync(`${ebookDirFor(bookId)}sync.json`, JSON.stringify(anchors));
+  } catch {
+    // storage hiccup — sync still works in-memory for this session
+  }
 }
 
 // MARK: sync math (proportional, same on Mac)

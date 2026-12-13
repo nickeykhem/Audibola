@@ -8,6 +8,7 @@ jest.mock("expo-file-system/legacy", () => ({
   deleteAsync: jest.fn(async () => {}),
   readDirectoryAsync: jest.fn(async () => []),
   readAsStringAsync: jest.fn(async () => ""),
+  writeAsStringAsync: jest.fn(async () => {}),
   downloadAsync: jest.fn(async () => ({ status: 200 })),
   copyAsync: jest.fn(async () => {}),
 }));
@@ -19,7 +20,9 @@ import {
   pageForPosition, positionForPage, ebookDirFor,
   parseGutendex, parseIaSearch, pickIaFile, parseApibayEbooks,
   parseOpenLibrary, sanitizeQuery, iaQueryVariants, browserSearchLinks, importEbookFile,
-  searchEbooks, epubTextFromBase64,
+  searchEbooks, epubTextFromBase64, epubFromBase64,
+  normalizeAnchors, addAnchor, pageForAnchoredPosition, positionForAnchoredPage,
+  chaptersWithPages, chapterForPage, loadEbookAnchors, saveEbookAnchors,
 } from "../ebooks";
 
 describe("ebook page sync math", () => {
@@ -303,5 +306,90 @@ describe("ebook storage paths", () => {
     expect(ebookDirFor(longId)).toBe(dir); // deterministic
     expect(ebookDirFor(longId + "x")).not.toBe(dir); // id-sensitive
     expect(ebookDirFor("short-id")).toContain("/ebooks/c2hvcnQtaWQ/".replace(/\/$/, "")); // short ids stay readable
+  });
+});
+
+describe("smart sync — learned anchors", () => {
+  test("falls back to proportional with <2 anchors", () => {
+    expect(pageForAnchoredPosition([], 50, 100, 10)).toBe(5);
+    expect(Math.round(positionForAnchoredPage([], 5, 10, 100))).toBe(55);
+  });
+  test("anchors bend the map both ways", () => {
+    const a = [{ pos: 1000, page: 10 }, { pos: 2000, page: 20 }];
+    expect(pageForAnchoredPosition(a, 1000, 9999, 100)).toBe(10);
+    expect(pageForAnchoredPosition(a, 1500, 9999, 100)).toBe(15);
+    expect(pageForAnchoredPosition(a, 2000, 9999, 100)).toBe(20);
+    expect(positionForAnchoredPage(a, 15, 100, 9999)).toBeCloseTo(1500, 3);
+  });
+  test("normalizeAnchors sorts, drops junk and keeps only monotone pages", () => {
+    const n = normalizeAnchors([
+      { pos: 200, page: 5 }, { pos: 100, page: 9 }, { pos: 300, page: 7 }, { pos: -1, page: 1 }, { pos: 400 },
+    ]);
+    // sorted → (100,9) (200,5) (300,7); pages must rise with time, so only (100,9) survives
+    expect(n).toEqual([{ pos: 100, page: 9 }]);
+  });
+  test("addAnchor dedups near-identical turns and thins long lists", () => {
+    let a = [];
+    a = addAnchor(a, 100, 5);
+    a = addAnchor(a, 110, 6); // near-duplicate of (100,5)
+    expect(a).toEqual([{ pos: 100, page: 5 }]);
+    a = addAnchor(a, 5000, 50);
+    expect(a).toHaveLength(2);
+    for (let i = 0; i < 40; i++) a = addAnchor(a, 6000 + i * 60, 60 + i);
+    expect(a.length).toBeLessThanOrEqual(12);
+    expect(a[a.length - 1]).toEqual({ pos: 6000 + 39 * 60, page: 60 + 39 });
+  });
+  test("anchors round-trip through sync.json", async () => {
+    const FileSystem = require("expo-file-system/legacy");
+    FileSystem.writeAsStringAsync.mockClear();
+    await saveEbookAnchors("bk1", [{ pos: 1, page: 2 }]);
+    const saved = FileSystem.writeAsStringAsync.mock.calls[0][1];
+    expect(FileSystem.writeAsStringAsync.mock.calls[0][0]).toContain("sync.json");
+    expect(JSON.parse(saved)).toEqual([{ pos: 1, page: 2 }]);
+    FileSystem.readAsStringAsync.mockResolvedValueOnce(saved);
+    expect(await loadEbookAnchors("bk1")).toEqual([{ pos: 1, page: 2 }]);
+  });
+});
+
+describe("smart sync — chapters", () => {
+  test("chapter pages come from headings when present", () => {
+    const pages = ["FRONT\nx", "CHAPTER 1\nOnce upon", "middle", "CHAPTER 2\nThen"];
+    const chs = chaptersWithPages(pages, [
+      { title: "Front", offset: 0 },
+      { title: "Chapter 1", offset: 10 },
+      { title: "Chapter 2", offset: 200 },
+    ]);
+    expect(chs.map((c) => c.page)).toEqual([0, 1, 3]);
+    expect(chapterForPage(chs, 2)).toBe("Chapter 1");
+    expect(chapterForPage(chs, 99)).toBe("Chapter 2");
+  });
+  test("missing headings fall back to offset estimates", () => {
+    const pages = ["a", "b", "c", "d"];
+    const chs = chaptersWithPages(pages, [{ title: "Start", offset: 0 }, { title: "Later", offset: 900 }]);
+    expect(chs[1].page).toBeGreaterThan(0);
+    expect(chs[1].page).toBeLessThan(pages.length);
+  });
+  test("epubFromBase64 takes chapter titles from toc.ncx", async () => {
+    const JSZip = require("jszip");
+    const zip = new JSZip();
+    zip.file("mimetype", "application/epub+zip");
+    zip.file("META-INF/container.xml",
+      '<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>');
+    zip.file("OEBPS/content.opf",
+      '<?xml version="1.0"?><package><manifest><item id="c1" href="c1.xhtml"/><item id="c2" href="c2.xhtml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>');
+    zip.file("OEBPS/toc.ncx",
+      `<ncx><navMap>
+        <navPoint id="n1"><playOrder>1</playOrder><text>Chapter One</text><content src="c1.xhtml#x"/></navPoint>
+        <navPoint id="n2"><playOrder>2</playOrder><text>Chapter Two</text><content src="c2.xhtml"/></navPoint>
+      </navMap></ncx>`);
+    zip.file("OEBPS/c1.xhtml", `<html><body><h1>CH ONE</h1><p>${"alpha ".repeat(30)}</p></body></html>`);
+    zip.file("OEBPS/c2.xhtml", `<html><body><h1>CH TWO</h1><p>${"bravo ".repeat(30)}</p></body></html>`);
+    const b64 = await zip.generateAsync({ type: "base64" });
+    const { text, chapters } = await epubFromBase64(b64);
+    expect(chapters.map((c) => c.title)).toEqual(["Chapter One", "Chapter Two"]);
+    expect(chapters[0].offset).toBe(0);
+    expect(chapters[1].offset).toBeGreaterThan(chapters[0].offset);
+    expect(text.toLowerCase()).toContain("alpha");
+    expect(text.toLowerCase()).toContain("bravo");
   });
 });

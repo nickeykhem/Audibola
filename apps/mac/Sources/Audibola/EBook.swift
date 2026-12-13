@@ -248,6 +248,145 @@ enum EbookSearch {
 
 // MARK: - Storage (per-book ebook files)
 
+// MARK: smart sync (mirrors src/ebooks.js — anchors + chapter maps)
+
+struct SyncAnchor: Codable, Equatable, Sendable {
+  var pos: Double
+  var page: Int
+}
+
+enum EbookSync {
+  /// Sort by time, drop junk, keep only page-monotone entries.
+  static func normalize(_ list: [SyncAnchor]) -> [SyncAnchor] {
+    let clean = list
+      .filter { $0.pos >= 0 && $0.page >= 0 }
+      .sorted { $0.pos == $1.pos ? $0.page < $1.page : $0.pos < $1.pos }
+    var mono: [SyncAnchor] = []
+    for a in clean {
+      if let last = mono.last {
+        if a.page < last.page { continue }
+        if a.page == last.page && a.pos == last.pos { continue }
+      }
+      mono.append(a)
+    }
+    return mono
+  }
+
+  /// Record a manual page turn; near-duplicates drop out, long lists thin.
+  static func add(_ list: [SyncAnchor], pos: Double, page: Int, max count: Int = 12) -> [SyncAnchor] {
+    let next = normalize(list + [SyncAnchor(pos: pos, page: page)])
+    var dedup: [SyncAnchor] = []
+    for a in next {
+      if let last = dedup.last, abs(last.pos - a.pos) < 30, abs(Double(last.page - a.page)) <= 1 { continue }
+      dedup.append(a)
+    }
+    guard dedup.count > count else { return dedup }
+    let stride = (dedup.count + count - 1) / count
+    return dedup.enumerated().compactMap { ($0.offset % stride == 0 || $0.offset == dedup.count - 1) ? $0.element : nil }
+  }
+
+  /// Audio position → page (proportional until two anchors exist).
+  static func pageFor(_ anchors: [SyncAnchor], position: Double, duration: Double, pageCount: Int) -> Int {
+    let a = normalize(anchors)
+    guard a.count >= 2 else {
+      guard duration > 0 else { return 0 }
+      let f = min(1, max(0, position / duration))
+      return min(pageCount - 1, Int(f * Double(pageCount)))
+    }
+    func clamp(_ p: Double) -> Int { min(pageCount - 1, max(0, Int(p))) }
+    if position <= a[0].pos { return clamp(Double(a[0].page) - (a[0].pos - position) * 0.002) }
+    for i in 1..<a.count where position <= a[i].pos {
+      let t = (position - a[i - 1].pos) / max(1e-6, a[i].pos - a[i - 1].pos)
+      return clamp(Double(a[i - 1].page) + t * Double(a[i].page - a[i - 1].page))
+    }
+    let last = a[a.count - 1]
+    return clamp(Double(last.page) + (position - last.pos) * 0.002)
+  }
+
+  /// Page → audio position (reverse direction, same anchors).
+  static func positionFor(_ anchors: [SyncAnchor], page: Int, pageCount: Int, duration: Double) -> Double {
+    let a = normalize(anchors)
+    guard a.count >= 2 else { return (Double(page) + 0.5) / Double(max(1, pageCount)) * duration }
+    if page <= a[0].page { return max(0, a[0].pos - Double(a[0].page - page) * 500) }
+    for i in 1..<a.count where page <= a[i].page {
+      let t = Double(page - a[i - 1].page) / Double(max(1, a[i].page - a[i - 1].page))
+      return a[i - 1].pos + t * (a[i].pos - a[i - 1].pos)
+    }
+    let last = a[a.count - 1]
+    return min(duration, last.pos + Double(page - last.page) * 500)
+  }
+
+  static func load(from url: URL) -> [SyncAnchor] {
+    guard let data = try? Data(contentsOf: url),
+          let list = try? JSONDecoder().decode([SyncAnchor].self, from: data) else { return [] }
+    return normalize(list)
+  }
+
+  static func save(_ anchors: [SyncAnchor], to url: URL) {
+    guard let data = try? JSONEncoder().encode(anchors) else { return }
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? data.write(to: url, options: .atomic)
+  }
+}
+
+struct EpubChapter: Equatable, Sendable {
+  var title: String
+  var offset: Int
+}
+
+struct ChapterPage: Equatable, Sendable {
+  var title: String
+  var page: Int
+}
+
+enum EbookChapters {
+  private static func norm(_ s: String) -> String {
+    String(s.uppercased().filter { $0 >= "A" && $0 <= "Z" || $0 >= "0" && $0 <= "9" })
+  }
+
+  /// "1. Chapter 1" (toc) vs "CHAPTER 1" (page heading): normalized lines,
+  /// numbering-tolerant, digit-boundary aware, contents pages skipped
+  /// (unless the chapter body actually starts on one).
+  static func withPages(_ pages: [String], _ chapters: [EpubChapter]) -> [ChapterPage] {
+    let allLines = pages.map { p in p.components(separatedBy: "\n").map(norm).filter { $0.count > 1 } }
+    func isChapterList(_ l: String) -> Bool {
+      let digits = l.prefix(while: { $0 >= "0" && $0 <= "9" }).count
+      return digits > 0 && String(l.dropFirst(digits)).hasPrefix("CHAPTER")
+    }
+    func isContents(_ i: Int) -> Bool { allLines[i].filter(isChapterList).count >= 4 }
+    let total = max(1, chapters.last?.offset ?? 1)
+    return chapters.map { c in
+      let t = String(norm(c.title).prefix(60))
+      let bare = String(t.drop(while: { $0 >= "0" && $0 <= "9" }))
+      let variants = [bare, t].filter { $0.count > 1 }
+      func hit(_ line: String, _ v: String) -> Bool {
+        if line == v { return true }
+        guard line.hasPrefix(v), line.count > v.count else { return false }
+        return !line[line.index(line.startIndex, offsetBy: v.count)].isNumber
+      }
+      var page = -1
+      outer: for pass in 0..<2 {
+        for i in 0..<pages.count {
+          if pass == 0 && isContents(i) { continue }
+          let use = (pass == 1 && bare != t) ? [bare] : variants
+          if allLines[i].contains(where: { l in use.contains(where: { v in hit(l, v) }) }) { page = i; break outer }
+        }
+      }
+      if page < 0 { page = min(pages.count - 1, Int(Double(c.offset) / Double(total) * Double(pages.count))) }
+      return ChapterPage(title: c.title, page: page)
+    }
+  }
+
+  /// The chapter a page sits in ("" when unknown).
+  static func titleForPage(_ chapters: [ChapterPage], _ page: Int) -> String {
+    var title = ""
+    for c in chapters {
+      if c.page <= page { title = c.title } else { break }
+    }
+    return title
+  }
+}
+
 @MainActor
 @Observable
 final class EbookLibrary {
@@ -309,6 +448,9 @@ final class EbookLibrary {
     }
   }
 
+  /// sync.json sits next to the ebook file (learned audio⇄page anchors).
+  func syncURL(for bookId: String) -> URL { dir(bookId).appendingPathComponent("sync.json") }
+
   func delete(for bookId: String) {
     try? FileManager.default.removeItem(at: dir(bookId))
   }
@@ -356,6 +498,8 @@ final class ReaderModel {
   var bookId: String?
   var state: State = .empty
   var pages: [String] = []
+  var chapters: [ChapterPage] = []
+  var anchors: [SyncAnchor] = []
   var currentPage = 0
   var fontSize: Double = 17 {
     didSet { UserDefaults.standard.set(fontSize, forKey: "audibola.readerFont") }
@@ -369,19 +513,24 @@ final class ReaderModel {
 
   var pageCount: Int { max(1, pages.count) }
 
+  /// The chapter the current page sits in ("" when unknown).
+  var chapterTitle: String { EbookChapters.titleForPage(chapters, currentPage) }
+
   func open(bookId: String) {
     self.bookId = bookId
     state = .loading
     let file = EbookLibrary.shared.ebookFile(for: bookId)
+    anchors = EbookSync.load(from: EbookLibrary.shared.syncURL(for: bookId))
     Task { @MainActor in
-      let result = await Task.detached(priority: .userInitiated) { () -> (String?, String?) in
-        guard let file else { return (nil, "no-ebook") }
+      let result = await Task.detached(priority: .userInitiated) { () -> (String?, [EpubChapter], String?) in
+        guard let file else { return (nil, [], "no-ebook") }
         return Self.loadText(file)
       }.value
-      if let msg = result.1 {
+      if let msg = result.2 {
         state = .failed(msg)
       } else if let text = result.0 {
         pages = Self.paginate(text)
+        chapters = EbookChapters.withPages(pages, result.1)
         currentPage = audioPage()
         state = .ready
       } else {
@@ -390,18 +539,13 @@ final class ReaderModel {
     }
   }
 
-  // MARK: sync helpers (audio ⇄ page)
+  // MARK: sync helpers (audio ⇄ page, learned anchors when we have them)
 
-  /// Fraction of the AUDIO that the current page maps to (mid-page).
-  func fracForPage(_ page: Int) -> Double {
-    (Double(page) + 0.5) / Double(pageCount)
-  }
   /// The page the AUDIO is currently on.
   func audioPage() -> Int {
     let p = PlayerModel.shared
     guard p.duration > 0 else { return 0 }
-    let f = min(1, max(0, p.position / p.duration))
-    return min(pageCount - 1, Int(f * Double(pageCount)))
+    return EbookSync.pageFor(anchors, position: p.position, duration: p.duration, pageCount: pageCount)
   }
   /// Follow the voice: page turns itself while audio plays.
   func followAudio() {
@@ -414,47 +558,51 @@ final class ReaderModel {
     manualHoldUntil = .distantPast
     followAudio()
   }
-  /// User turned a page → move the audio tracking there.
+  /// User turned a page → move the audio there AND remember the pairing.
   func userTurned(to page: Int, store: LibraryStore, player: PlayerModel) {
     manualHoldUntil = Date().addingTimeInterval(2)
     currentPage = page
-    let frac = fracForPage(page)
-    if player.bookId == bookId, player.duration > 0 {
-      let pos = frac * player.duration
+    guard let bookId else { return }
+    let activePlayer = player.bookId == bookId && player.duration > 0 ? player.duration : nil
+    if let dur = activePlayer {
+      let pos = EbookSync.positionFor(anchors, page: page, pageCount: pageCount, duration: dur)
+      anchors = EbookSync.add(anchors, pos: pos, page: page)
+      EbookSync.save(anchors, to: EbookLibrary.shared.syncURL(for: bookId))
       player.seek(to: pos)
-      store.checkpoint(id: bookId!, position: pos, duration: player.duration,
-                       trackIndex: player.trackIndex, finished: false)
-    } else if var e = store.entry(bookId ?? ""),
+      store.checkpoint(id: bookId, position: pos, duration: dur, trackIndex: player.trackIndex, finished: false)
+    } else if var e = store.entry(bookId),
               let prog = asDict(e["progress"]),
               let dur = asNum(prog["duration"]), dur > 0 {
       // Not currently playing this book: just move the saved position.
-      let pos = frac * dur
-      store.checkpoint(id: bookId!, position: pos, duration: dur, trackIndex: 0, finished: false)
+      let pos = EbookSync.positionFor(anchors, page: page, pageCount: pageCount, duration: dur)
+      anchors = EbookSync.add(anchors, pos: pos, page: page)
+      EbookSync.save(anchors, to: EbookLibrary.shared.syncURL(for: bookId))
+      store.checkpoint(id: bookId, position: pos, duration: dur, trackIndex: 0, finished: false)
     }
   }
 
   // MARK: file loading (off the main thread)
 
-  nonisolated private static func loadText(_ url: URL) -> (String?, String?) {
+  nonisolated private static func loadText(_ url: URL) -> (String?, [EpubChapter], String?) {
     let ext = url.pathExtension.lowercased()
     do {
       switch ext {
-      case "epub": return (try epubText(url), nil)
-      case "txt": return (try String(contentsOf: url, encoding: .utf8), nil)
-      case "pdf": return (PDFDocument(url: url)?.string ?? "", nil)
+      case "epub": let (t, ch) = try epubText(url); return (t, ch, nil)
+      case "txt": return (try String(contentsOf: url, encoding: .utf8), [], nil)
+      case "pdf": return (PDFDocument(url: url)?.string ?? "", [], nil)
       default:
         // FB2/MOBI/AZW3: no on-device layout here — show as raw text at best.
-        if let s = try? String(contentsOf: url, encoding: .utf8), s.count > 200 { return (s, nil) }
-        return (nil, "Audibola can render epub, pdf and txt on the Mac (this is .\(ext)).")
+        if let s = try? String(contentsOf: url, encoding: .utf8), s.count > 200 { return (s, [], nil) }
+        return (nil, [], "Audibola can render epub, pdf and txt on the Mac (this is .\(ext)).")
       }
     } catch {
-      return (nil, "Could not read the ebook: \(error.localizedDescription)")
+      return (nil, [], "Could not read the ebook: \(error.localizedDescription)")
     }
   }
 
   /// EPUB → plain text following the spine. Unpacked with /usr/bin/ditto
   /// (system zip), OPF read with regex (epub OPFs are flat enough).
-  nonisolated private static func epubText(_ url: URL) throws -> String {
+  nonisolated static func epubText(_ url: URL) throws -> (String, [EpubChapter]) {
     let fm = FileManager.default
     let tmp = fm.temporaryDirectory.appendingPathComponent("audibola-epub-\(UUID().uuidString)")
     defer { try? fm.removeItem(at: tmp) }
@@ -478,6 +626,23 @@ final class ReaderModel {
     let opfDir = opfURL.deletingLastPathComponent()
     let opf = (try? String(contentsOf: opfURL, encoding: .utf8)) ?? ""
 
+    // toc.ncx (label per spine file) when present.
+    var tocByHref: [String: String] = [:]
+    if let ncxURL = all.first(where: { $0.pathExtension.lowercased() == "ncx" }),
+       let ncxXML = try? String(contentsOf: ncxURL, encoding: .utf8) {
+      for block in matches(ncxXML, #"<navPoint[\s\S]*?</navPoint>"#) {
+        guard let label = firstMatch(block, #"<text>([\s\S]*?)</text>"#),
+              let rawSrc = firstMatch(block, #"<content[^>]*\bsrc="([^"]+)"#) else { continue }
+        let src = decodeEntities(rawSrc).components(separatedBy: "#").first ?? ""
+        guard !src.isEmpty else { continue }
+        let key = ncxURL.deletingLastPathComponent().appendingPathComponent(src).standardizedFileURL.path
+        if tocByHref[key] == nil {
+          tocByHref[key] = decodeEntities(label).replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+      }
+    }
+
     var hrefs: [String] = []
     let manifest = firstMatchDicts(opf, #"<item\b[^>]*>"#).reduce(into: [String: String]()) { m, tag in
       if let id = firstMatch(tag, #"id="([^"]+)""#), let href = firstMatch(tag, #"href="([^"]+)""#) { m[id] = href }
@@ -490,8 +655,9 @@ final class ReaderModel {
     }
 
     var book = ""
+    var chapters: [EpubChapter] = []
     for href in hrefs {
-      let file = opfDir.appendingPathComponent(href)
+      let file = opfDir.appendingPathComponent(href).standardizedFileURL
       guard var html = try? String(contentsOf: file, encoding: .utf8) else { continue }
       html = html.replacingOccurrences(of: "<head[\\s\\S]*?</head>", with: "", options: .regularExpression)
       html = html.replacingOccurrences(of: "<(script|style)[\\s\\S]*?</\\1>", with: "", options: .regularExpression)
@@ -507,25 +673,40 @@ final class ReaderModel {
       html = html.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
         .trimmingCharacters(in: .whitespacesAndNewlines)
       guard html.count > 40 else { continue }
-      if !heading.isEmpty && heading.count < 90 { book += "\n\n" + heading.uppercased() + "\n\n" }
+      // Always break between spine files, or the previous file's last line
+      // glues onto the next file's opening "Chapter N" line.
+      if !book.isEmpty && !book.hasSuffix("\n\n") { book += book.hasSuffix("\n") ? "\n" : "\n\n" }
+      let start = book.count
+      // File-name headings ("C3P") are not chapter titles; toc still names it.
+      let junkHeading = heading.count <= 6 && !heading.contains(where: { $0 == " " || $0.isNewline })
+        && !heading.lowercased().hasPrefix("part")
+      if !heading.isEmpty && heading.count < 90 && !junkHeading { book += "\n\n" + heading.uppercased() + "\n\n" }
       book += html
+      let title = tocByHref[file.path] ?? (heading.count < 90 ? heading : "")
+      let junkTitle = title.count <= 6 && !title.contains(where: { $0 == " " || $0.isNewline })
+      if !title.isEmpty && !junkTitle { chapters.append(EpubChapter(title: title, offset: start)) }
     }
     guard book.count > 200 else { throw APIError.http(0, "epub had no readable text") }
-    return book
+    // Offsets must increase; keep the first entry per position.
+    var mono: [EpubChapter] = []
+    for c in chapters where mono.isEmpty || c.offset > mono[mono.count - 1].offset { mono.append(c) }
+    return (book, mono)
   }
 
   /// Word-boundary pagination sized for the current font.
-  nonisolated private static func paginate(_ text: String) -> [String] {
+  nonisolated static func paginate(_ text: String) -> [String] {
     let per = 1400
     var pages: [String] = []
     var rest = Substring(text)
     while !rest.isEmpty {
       if rest.count <= per { pages.append(String(rest.trimmingCharacters(in: .whitespacesAndNewlines))); break }
-      var cut = rest.index(rest.startIndex, offsetBy: per, limitedBy: rest.endIndex) ?? rest.endIndex
-      // Prefer a paragraph end, else a word end, near the target.
-      if let para = rest[rest.index(rest.startIndex, offsetBy: per / 2)...].lastIndex(of: "\n") {
+      // Prefer a paragraph end in the last half of the page, else a word end
+      // in its final quarter — always SEARCH-BOUNDED to this page.
+      let at: (Int) -> String.Index = { rest.index(rest.startIndex, offsetBy: $0, limitedBy: rest.endIndex) ?? rest.endIndex }
+      var cut = at(per)
+      if let para = rest[at(per / 2)..<at(per)].lastIndex(of: "\n") {
         cut = rest.index(after: para)
-      } else if let space = rest[rest.index(rest.startIndex, offsetBy: per * 3 / 4)...].lastIndex(of: " ") {
+      } else if let space = rest[at(per * 3 / 4)..<at(per)].lastIndex(of: " ") {
         cut = rest.index(after: space)
       }
       pages.append(String(rest[rest.startIndex..<cut].trimmingCharacters(in: .whitespacesAndNewlines)))
@@ -654,6 +835,16 @@ struct ReaderOverlay: View {
     if case .ready = model.state {
       VStack(spacing: 0) {
         ScrollView {
+          if !model.chapterTitle.isEmpty {
+            HStack {
+              Text(model.chapterTitle)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.dim)
+                .textCase(.uppercase)
+              Spacer()
+            }
+            .padding(.bottom, 6)
+          }
           Text(model.pages.indices.contains(model.currentPage) ? model.pages[model.currentPage] : "")
             .font(.system(size: model.fontSize, design: .serif))
             .lineSpacing(model.fontSize * 0.5)

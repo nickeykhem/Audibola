@@ -8,14 +8,18 @@ import { useScreenPad } from "../src/layout";
 import { ChevronIcon } from "../src/icons";
 import {
   getEbookFile,
-  readEbookPages,
+  readEbookMeta,
   searchEbooks,
   downloadEbook,
   browserSearchLinks,
   importEbookFile,
   sanitizeQuery,
-  pageForPosition,
-  positionForPage,
+  chapterForPage,
+  pageForAnchoredPosition,
+  positionForAnchoredPage,
+  addAnchor,
+  loadEbookAnchors,
+  saveEbookAnchors,
 } from "../src/ebooks";
 
 // "Read along" (4.9.0): the current audiobook's ebook, page-synced to the
@@ -41,15 +45,22 @@ export default function EbookScreen({ nav, params = {} }) {
   const [results, setResults] = useState(null);
   const [getting, setGetting] = useState(null); // key -> status text
   const [error, setError] = useState("");
+  const [chapters, setChapters] = useState([]);
   const holdUntil = useRef(0);
+  const anchorsRef = useRef([]);
+  const saveTimer = useRef(null);
 
   const loadReader = useCallback(async () => {
     if (!bookId) { setState("none"); return; }
-    const parsed = await readEbookPages(bookId).catch(() => null);
+    anchorsRef.current = await loadEbookAnchors(bookId);
+    const { pages: parsed, chapters: chs } = await readEbookMeta(bookId).catch(() => ({ pages: null, chapters: [] }));
     if (parsed && parsed.length) {
       setPages(parsed);
+      setChapters(chs || []);
       setState("reader");
-      const p0 = progress.duration > 0 ? pageForPosition(progress.position, progress.duration, parsed.length) : 0;
+      const p0 = progress.duration > 0
+        ? pageForAnchoredPosition(anchorsRef.current, progress.position, progress.duration, parsed.length)
+        : 0;
       setPage(p0);
       return;
     }
@@ -63,7 +74,7 @@ export default function EbookScreen({ nav, params = {} }) {
   useEffect(() => {
     if (state !== "reader" || !progress.isPlaying || !(progress.duration > 0)) return;
     if (Date.now() < holdUntil.current) return;
-    const p = pageForPosition(progress.position, progress.duration, pages.length);
+    const p = pageForAnchoredPosition(anchorsRef.current, progress.position, progress.duration, pages.length);
     setPage((prev) => (prev === p ? prev : p));
   }, [progress.position, progress.isPlaying, state, pages.length]);
 
@@ -72,7 +83,11 @@ export default function EbookScreen({ nav, params = {} }) {
     holdUntil.current = Date.now() + MANUAL_HOLD_MS;
     setPage(next);
     if (progress.duration > 0) {
-      const pos = positionForPage(next, pages.length, progress.duration);
+      const pos = positionForAnchoredPage(anchorsRef.current, next, pages.length, progress.duration);
+      // The reader turning a page by hand IS the calibration point.
+      anchorsRef.current = addAnchor(anchorsRef.current, pos, next);
+      clearTimeout(saveTimer.current);
+      saveTimer.current = setTimeout(() => saveEbookAnchors(bookId, anchorsRef.current), 1200);
       try {
         await seekTo(pos);
         await checkpointPlayback("ebook-sync");
@@ -150,6 +165,9 @@ export default function EbookScreen({ nav, params = {} }) {
         </View>
 
         <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageBody}>
+          {chapterForPage(chapters, page) ? (
+            <Text style={styles.chapterLabel} numberOfLines={1}>{chapterForPage(chapters, page)}</Text>
+          ) : null}
           <Text style={[styles.pageText, { fontSize, lineHeight: fontSize * 1.55 }]} selectable>{pages[page]}</Text>
         </ScrollView>
 
@@ -300,6 +318,7 @@ const styles = StyleSheet.create({
   searchBtn: { backgroundColor: theme.accent, borderRadius: 10, paddingHorizontal: 16, justifyContent: "center" },
   searchBtnText: { color: "#fff", fontSize: 14, fontWeight: "700" },
   results: { flex: 1 },
+  chapterLabel: { color: theme.dim, fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 8 },
   browserRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 10 },
   importChip: { backgroundColor: theme.accent, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 7 },
   importChipText: { color: "#fff", fontSize: 13, fontWeight: "800" },
