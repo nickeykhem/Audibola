@@ -1,0 +1,696 @@
+// EBook.swift — Read along while the audio keeps playing ("I fall asleep
+// listening"): toggle the current audiobook into an ebook page view that
+// (a) opens at the page the audio is on and (b) seeks the audio whenever the
+// user turns a page. Sync is PROPORTIONAL (same % through the work), which
+// is as exact as two different media of one book can be without EPUB media
+// overlays. No ebook yet? "Find eBook" searches Project Gutenberg, the
+// Internet Archive and The Pirate Bay (via apibay, cat 102 — the phone's
+// ebook category); Pirate Bay files come through TorBox like audio does.
+import AppKit
+import CryptoKit
+import Foundation
+import Observation
+import PDFKit
+import SwiftUI
+
+// MARK: - Search
+
+struct EbookHit: Identifiable, Hashable {
+  let key: String          // gutenberg id / IA identifier / PB info_hash
+  let title: String
+  let subtitle: String
+  let source: String       // display source name
+  let downloadURL: String? // direct https download (Gutenberg / IA)
+  let magnet: String?      // Pirate Bay
+  let sizeText: String?
+  var id: String { source + "|" + key }
+}
+
+enum EbookSearch {
+  /// All three sources in parallel; grouped in the UI in this priority order.
+  static func search(_ query: String) async -> [(source: String, hits: [EbookHit])] {
+    async let g = gutenberg(query)
+    async let a = internetArchive(query)
+    async let p = pirateBay(query)
+    return [("Project Gutenberg", (try? await g) ?? []),
+            ("Internet Archive", (try? await a) ?? []),
+            ("The Pirate Bay", (try? await p) ?? [])]
+  }
+
+  private static func enc(_ s: String) -> String {
+    s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+  }
+
+  /// Gutendex JSON API — public-domain books with direct epub links.
+  static func gutenberg(_ query: String) async throws -> [EbookHit] {
+    let url = "https://gutendex.com/books?search=\(enc(query))"
+    let top = try await withThrowingTaskGroup(of: JSONDict.self) { g in
+      g.addTask { try await fetchJSON(url) }
+      g.addTask { try await fetchJSON("https://gutendex.com/books?search=\(enc(query))") } // retry once
+      defer { g.cancelAll() }
+      return try await g.next() ?? [:]
+    }
+    let rows = (top["results"]).flatMap(asArray) ?? []
+    var out: [EbookHit] = []
+    for case let r as JSONDict in rows.prefix(8) {
+      guard let title = asStr(r["title"]),
+            let epub = (asDict(r["formats"])?["application/epub+zip"]) as? String else { continue }
+      let author = asStr(r["author"]) ?? ""
+      let cover = (asDict(r["covers"])?["100x"]) as? String
+      _ = cover // (grid shows no covers in the find-list; keep rows light)
+      out.append(EbookHit(key: asStr(r["id"]) ?? epub, title: title,
+                          subtitle: author.isEmpty ? "Project Gutenberg" : author,
+                          source: "Project Gutenberg",
+                          downloadURL: epub, magnet: nil, sizeText: nil))
+    }
+    return out
+  }
+
+  /// Internet Archive texts with a real downloadable .epub/.txt file
+  /// (lending-only items lack a file and drop out).
+  static func internetArchive(_ query: String) async throws -> [EbookHit] {
+    let q = "title:(~\"\(query)\") AND mediatype:(texts)"
+    let url = "https://archive.org/advancedsearch.php?q=\(enc(q))"
+      + "&fl%5B%5D=identifier&fl%5B%5D=title&rows=10&page=1&output=json"
+    let json = try await fetchJSON(url)
+    let docs = ((asDict(json["response"])?["docs"]).flatMap(asArray)) ?? []
+    var candidates: [(id: String, title: String)] = []
+    for case let d as JSONDict in docs {
+      if let identifier = asStr(d["identifier"]) {
+        candidates.append((identifier, asStr(d["title"]) ?? identifier))
+      }
+    }
+    // Resolve file lists in parallel (metadata API); keep items with an epub/txt.
+    var resolved: [Int: EbookHit] = [:]
+    await withTaskGroup(of: (Int, EbookHit?).self) { group in
+      for (i, c) in candidates.enumerated() {
+        group.addTask {
+          guard let meta = try? await fetchJSON("https://archive.org/metadata/\(c.id)"),
+                let files = (meta["files"]).flatMap(asArray) else { return (i, nil) }
+          var epub: String?
+          var txt: String?
+          var epubSize: Double?
+          for case let f as JSONDict in files {
+            guard let n = asStr(f["name"]) else { continue }
+            let ext = (n as NSString).pathExtension.lowercased()
+            if ext == "epub" && epub == nil { epub = n; epubSize = asNum(f["size"]) }
+            if ext == "txt" && txt == nil { txt = n }
+          }
+          let chosen = epub ?? txt
+          guard let chosen else { return (i, nil) }
+          let dl = "https://archive.org/download/\(c.id)/" +
+            (chosen.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chosen)
+          let sizeText = (epubSize ?? 0) > 0 ? TorBox.formatBytes(epubSize!) : nil
+          return (i, EbookHit(key: c.id, title: c.title, subtitle: "archive.org/\(c.id)",
+                              source: "Internet Archive", downloadURL: dl, magnet: nil, sizeText: sizeText))
+        }
+      }
+      for await (i, hit) in group { if let hit { resolved[i] = hit } }
+    }
+    return resolved.keys.sorted().compactMap { resolved[$0] }
+  }
+
+  /// The Pirate Bay via apibay.org (same endpoint the phone uses, cat=102
+  /// = Books > eBooks). Downloads run through TorBox.
+  static func pirateBay(_ query: String) async throws -> [EbookHit] {
+    let url = "https://apibay.org/q.php?q=\(enc(query))&cat=102"
+    let data = try await withThrowingTaskGroup(of: Data.self) { g in
+      g.addTask {
+        var req = URLRequest(url: URL(string: url)!)
+        req.timeoutInterval = 15
+        let (data, _) = try await httpClient.data(for: req)
+        return data
+      }
+      g.addTask { try await httpClient.data(from: URL(string: url)!).0 }
+      defer { g.cancelAll() }
+      return try await g.next() ?? Data()
+    }
+    let rows = (try? JSONSerialization.jsonObject(with: data) as? [JSONDict]) ?? []
+    var out: [EbookHit] = []
+    for r in rows.prefix(12) {
+      guard let name = asStr(r["name"]), name != "None",
+            let hash = asStr(r["info_hash"]), !hash.isEmpty,
+            (asNum(r["seeds"]).map { $0 >= 1 } ?? true) else { continue }
+      let dn = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+      let magnet = "magnet:?xt=urn:btih:\(hash.lowercased())&dn=\(dn)"
+      let size = asNum(r["size"])
+      out.append(EbookHit(key: hash.lowercased(), title: name,
+                          subtitle: "seeders \(Int(asNum(r["seeds"]) ?? 0))",
+                          source: "The Pirate Bay",
+                          downloadURL: nil, magnet: magnet,
+                          sizeText: (size ?? 0) > 0 ? TorBox.formatBytes(size!) : nil))
+    }
+    return out
+  }
+}
+
+// MARK: - Storage (per-book ebook files)
+
+@MainActor
+@Observable
+final class EbookLibrary {
+  static let shared = EbookLibrary()
+
+  /// hit.key → progress 0…1 while fetching.
+  var downloading: [String: Double] = [:]
+  /// Book id whose ebook just finished downloading (views react & open it).
+  var justDownloadedID: String?
+
+  private var session: URLSession
+  private init() { session = URLSession(configuration: .default) }
+
+  static var ebooksRoot: URL {
+    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    let dir = base.appendingPathComponent("Audibola/ebooks", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+  }
+
+  private func dir(_ bookId: String) -> URL {
+    let hex = SHA256.hash(data: Data(bookId.utf8)).map { String(format: "%02x", $0) }.joined()
+    return Self.ebooksRoot.appendingPathComponent(String(hex.prefix(12)), isDirectory: true)
+  }
+
+  /// The reading file for a book (epub beats mobi beats pdf beats txt).
+  func ebookFile(for bookId: String) -> URL? {
+    let order = ["epub", "mobi", "azw3", "fb2", "lit", "pdb", "pdf", "txt"]
+    let items = (try? FileManager.default.contentsOfDirectory(
+      at: dir(bookId), includingPropertiesForKeys: nil)) ?? []
+    for ext in order {
+      if let f = items.first(where: { $0.pathExtension.lowercased() == ext }) { return f }
+    }
+    return nil
+  }
+
+  func hasEbook(_ bookId: String) -> Bool { ebookFile(for: bookId) != nil }
+
+  func delete(for bookId: String) {
+    try? FileManager.default.removeItem(at: dir(bookId))
+  }
+
+  /// Download an ebook hit into the book's folder. Direct URLs (Gutenberg,
+  /// IA) stream straight; Pirate Bay magnets resolve through TorBox.
+  func fetch(hit: EbookHit, for bookId: String) async {
+    guard downloading[hit.key] == nil else { return }
+    downloading[hit.key] = 0
+    defer { downloading.removeValue(forKey: hit.key) }
+    do {
+      let file: StreamFile
+      if let magnet = hit.magnet {
+        let key = Settings.shared.torboxKey
+        guard !key.isEmpty else { throw APIError.http(0, "Set your TorBox key first (⌘,).") }
+        file = try await TorBox.ebookDownload(apiKey: key, magnet: magnet)
+      } else if let s = hit.downloadURL, let url = URL(string: s) {
+        file = StreamFile(title: url.lastPathComponent, url: s, filename: url.lastPathComponent, size: nil)
+      } else {
+        throw APIError.http(0, "That result has no downloadable file.")
+      }
+      let safeName = file.filename.replacingOccurrences(of: "/", with: "_")
+      let dest = dir(bookId).appendingPathComponent(safeName)
+      try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(),
+                                               withIntermediateDirectories: true)
+      try? FileManager.default.removeItem(at: dest)
+      try await downloadFile(session: session, owner: "ebook:" + hit.key,
+                             from: URL(string: file.url)!, to: dest) { [weak self] frac in
+        Task { @MainActor in self?.downloading[hit.key] = frac }
+      }
+      justDownloadedID = bookId
+    } catch {
+      LibraryStore.shared.lastError = error.localizedDescription
+    }
+  }
+}
+
+// MARK: - Reader model (parsing + proportional page/position sync)
+
+@MainActor
+@Observable
+final class ReaderModel {
+  enum State { case empty, loading, ready, failed(String) }
+
+  var bookId: String?
+  var state: State = .empty
+  var pages: [String] = []
+  var currentPage = 0
+  var fontSize: Double = 17 {
+    didSet { UserDefaults.standard.set(fontSize, forKey: "audibola.readerFont") }
+  }
+  private var manualHoldUntil = Date.distantPast  // don't fight the user's page turn
+
+  init() {
+    let saved = UserDefaults.standard.double(forKey: "audibola.readerFont")
+    if saved > 0 { fontSize = saved }
+  }
+
+  var pageCount: Int { max(1, pages.count) }
+
+  func open(bookId: String) {
+    self.bookId = bookId
+    state = .loading
+    let file = EbookLibrary.shared.ebookFile(for: bookId)
+    Task { @MainActor in
+      let result = await Task.detached(priority: .userInitiated) { () -> (String?, String?) in
+        guard let file else { return (nil, "no-ebook") }
+        return Self.loadText(file)
+      }.value
+      if let msg = result.1 {
+        state = .failed(msg)
+      } else if let text = result.0 {
+        pages = Self.paginate(text)
+        currentPage = audioPage()
+        state = .ready
+      } else {
+        state = .failed("Could not read the ebook.")
+      }
+    }
+  }
+
+  // MARK: sync helpers (audio ⇄ page)
+
+  /// Fraction of the AUDIO that the current page maps to (mid-page).
+  func fracForPage(_ page: Int) -> Double {
+    (Double(page) + 0.5) / Double(pageCount)
+  }
+  /// The page the AUDIO is currently on.
+  func audioPage() -> Int {
+    let p = PlayerModel.shared
+    guard p.duration > 0 else { return 0 }
+    let f = min(1, max(0, p.position / p.duration))
+    return min(pageCount - 1, Int(f * Double(pageCount)))
+  }
+  /// Follow the voice: page turns itself while audio plays.
+  func followAudio() {
+    if Date() < manualHoldUntil { return }
+    let ap = audioPage()
+    if ap != currentPage { currentPage = ap }
+  }
+  /// "Jump to the audio position" — drop the hold and re-sync.
+  func jumpToAudio() {
+    manualHoldUntil = .distantPast
+    followAudio()
+  }
+  /// User turned a page → move the audio tracking there.
+  func userTurned(to page: Int, store: LibraryStore, player: PlayerModel) {
+    manualHoldUntil = Date().addingTimeInterval(2)
+    currentPage = page
+    let frac = fracForPage(page)
+    if player.bookId == bookId, player.duration > 0 {
+      let pos = frac * player.duration
+      player.seek(to: pos)
+      store.checkpoint(id: bookId!, position: pos, duration: player.duration,
+                       trackIndex: player.trackIndex, finished: false)
+    } else if var e = store.entry(bookId ?? ""),
+              let prog = asDict(e["progress"]),
+              let dur = asNum(prog["duration"]), dur > 0 {
+      // Not currently playing this book: just move the saved position.
+      let pos = frac * dur
+      store.checkpoint(id: bookId!, position: pos, duration: dur, trackIndex: 0, finished: false)
+    }
+  }
+
+  // MARK: file loading (off the main thread)
+
+  nonisolated private static func loadText(_ url: URL) -> (String?, String?) {
+    let ext = url.pathExtension.lowercased()
+    do {
+      switch ext {
+      case "epub": return (try epubText(url), nil)
+      case "txt": return (try String(contentsOf: url, encoding: .utf8), nil)
+      case "pdf": return (PDFDocument(url: url)?.string ?? "", nil)
+      default:
+        // FB2/MOBI/AZW3: no on-device layout here — show as raw text at best.
+        if let s = try? String(contentsOf: url, encoding: .utf8), s.count > 200 { return (s, nil) }
+        return (nil, "Audibola can render epub, pdf and txt on the Mac (this is .\(ext)).")
+      }
+    } catch {
+      return (nil, "Could not read the ebook: \(error.localizedDescription)")
+    }
+  }
+
+  /// EPUB → plain text following the spine. Unpacked with /usr/bin/ditto
+  /// (system zip), OPF read with regex (epub OPFs are flat enough).
+  nonisolated private static func epubText(_ url: URL) throws -> String {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("audibola-epub-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: tmp) }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+    p.arguments = ["-x", "-k", url.path, tmp.path]
+    try p.run()
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else { throw APIError.http(0, "Unzip failed") }
+
+    // Find the OPF (container.xml points at it; fall back to any .opf).
+    let all = (fm.enumerator(at: tmp, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }) ?? []
+    guard let opfURL = all.first(where: { $0.lastPathComponent.lowercased() == "container.xml" })
+      .flatMap({ (containerXML: URL) -> URL? in
+        (try? String(contentsOf: containerXML, encoding: .utf8))
+          .flatMap { xml in firstMatch(xml, #"<full-path>([^<]+)</full-path>"#) }
+          .flatMap { rel in (tmp.appendingPathComponent(rel).hasDirectoryPath ? nil : tmp.appendingPathComponent(rel)) }
+      }) ?? all.first(where: { $0.pathExtension.lowercased() == "opf" })
+    else { throw APIError.http(0, "No OPF in epub") }
+
+    let opfDir = opfURL.deletingLastPathComponent()
+    let opf = (try? String(contentsOf: opfURL, encoding: .utf8)) ?? ""
+
+    var hrefs: [String] = []
+    let manifest = firstMatchDicts(opf, #"<item\b[^>]*>"#).reduce(into: [String: String]()) { m, tag in
+      if let id = firstMatch(tag, #"id="([^"]+)""#), let href = firstMatch(tag, #"href="([^"]+)""#) { m[id] = href }
+    }
+    for tag in matches(opf, #"<itemref\b[^>]*>"#) {
+      if let idref = firstMatch(tag, #"idref="([^"]+)""#), let href = manifest[idref] { hrefs.append(href) }
+    }
+    if hrefs.isEmpty {
+      hrefs = manifest.values.filter { $0.lowercased().hasSuffix(".xhtml") || $0.lowercased().hasSuffix(".html") || $0.lowercased().hasSuffix(".htm") }
+    }
+
+    var book = ""
+    for href in hrefs {
+      let file = opfDir.appendingPathComponent(href)
+      guard var html = try? String(contentsOf: file, encoding: .utf8) else { continue }
+      html = html.replacingOccurrences(of: "<head[\\s\\S]*?</head>", with: "", options: .regularExpression)
+      html = html.replacingOccurrences(of: "<(script|style)[\\s\\S]*?</\\1>", with: "", options: .regularExpression)
+      // Chapter title (first <h1>/<h2>/<title>) as a page-break heading.
+      let heading = (firstMatch(html, #"<h[12][^>]*>([\\s\\S]*?)</h[12]>"#) ?? firstMatch(html, #"<title>([\\s\\S]*?)</title>"#) ?? "")
+        .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      html = html.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
+      html = html.replacingOccurrences(of: "</(p|div|h[1-6]|li|blockquote|section)>", with: "\n\n", options: .regularExpression)
+      html = html.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+      html = decodeEntities(html)
+      html = html.replacingOccurrences(of: "[ \\t]+", with: " ", options: .regularExpression)
+      html = html.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard html.count > 40 else { continue }
+      if !heading.isEmpty && heading.count < 90 { book += "\n\n" + heading.uppercased() + "\n\n" }
+      book += html
+    }
+    guard book.count > 200 else { throw APIError.http(0, "epub had no readable text") }
+    return book
+  }
+
+  /// Word-boundary pagination sized for the current font.
+  nonisolated private static func paginate(_ text: String) -> [String] {
+    let per = 1400
+    var pages: [String] = []
+    var rest = Substring(text)
+    while !rest.isEmpty {
+      if rest.count <= per { pages.append(String(rest.trimmingCharacters(in: .whitespacesAndNewlines))); break }
+      var cut = rest.index(rest.startIndex, offsetBy: per, limitedBy: rest.endIndex) ?? rest.endIndex
+      // Prefer a paragraph end, else a word end, near the target.
+      if let para = rest[rest.index(rest.startIndex, offsetBy: per / 2)...].lastIndex(of: "\n") {
+        cut = rest.index(after: para)
+      } else if let space = rest[rest.index(rest.startIndex, offsetBy: per * 3 / 4)...].lastIndex(of: " ") {
+        cut = rest.index(after: space)
+      }
+      pages.append(String(rest[rest.startIndex..<cut].trimmingCharacters(in: .whitespacesAndNewlines)))
+      rest = rest[cut...]
+    }
+    return pages.filter { !$0.isEmpty }
+  }
+
+  // Tiny regex helpers (nonisolated-safe).
+  nonisolated private static func matches(_ s: String, _ re: String) -> [String] {
+    guard let m = try? NSRegularExpression(pattern: re) else { return [] }
+    let ns = s as NSString
+    return m.matches(in: s, range: NSRange(location: 0, length: ns.length))
+      .map { ns.substring(with: $0.range) }
+  }
+  nonisolated private static func firstMatch(_ s: String, _ re: String) -> String? {
+    guard let m = try? NSRegularExpression(pattern: re),
+          let first = m.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+          first.numberOfRanges >= 2,
+          let r = Range(first.range(at: 1), in: s) else { return nil }
+    return String(s[r])
+  }
+  nonisolated private static func firstMatchDicts(_ s: String, _ re: String) -> [String] { matches(s, re) }
+
+  nonisolated private static func decodeEntities(_ s: String) -> String {
+    var out = s
+    let named: [String: String] = ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"",
+                                   "&apos;": "'", "&nbsp;": " ", "&mdash;": "—", "&ndash;": "–",
+                                   "&hellip;": "…", "&rsquo;": "’", "&lsquo;": "‘",
+                                   "&ldquo;": "“", "&rdquo;": "”"]
+    for (k, v) in named { out = out.replacingOccurrences(of: k, with: v) }
+    // Numeric entities (&#8217; / &#x2019;)
+    if let re = try? NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);") {
+      let ns = out as NSString
+      var result = ""
+      var last = 0
+      re.enumerateMatches(in: out, range: NSRange(location: 0, length: ns.length)) { m, _, _ in
+        guard let m, m.numberOfRanges >= 3 else { return }
+        result += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+        let hex = ns.substring(with: m.range(at: 2))
+        let isHex = ns.substring(with: m.range(at: 1)) == "x"
+        if let code = Int(hex, radix: isHex ? 16 : 10), let scalar = Unicode.Scalar(code) {
+          result.append(Character(scalar))
+        }
+        last = m.range.location + m.range.length
+      }
+      result += ns.substring(from: last)
+      out = result
+    }
+    return out
+  }
+}
+
+// MARK: - Reader UI
+
+/// Full-window reader: pages track the voice, page turns move the voice.
+struct ReaderOverlay: View {
+  let bookID: String
+  @Environment(LibraryStore.self) private var store
+  @Environment(PlayerModel.self) private var player
+  @State private var model = ReaderModel()
+  @State private var finding = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 12) {
+        Button {
+          store.readerOpen = false
+        } label: {
+          Label("Player", systemImage: "chevron.backward")
+        }
+        Spacer()
+        Text(player.title).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
+        Spacer()
+        Button { model.jumpToAudio() } label: { Image(systemName: "play.headphones") }
+          .help("Jump to the audio position")
+        Button("A−") { model.fontSize = max(13, model.fontSize - 2) }
+        Button("A+") { model.fontSize = min(28, model.fontSize + 2) }
+      }
+      .padding(.horizontal, 18).padding(.vertical, 10)
+      .background(Theme.card)
+
+      content
+
+      if player.bookId == bookID && player.duration > 0 {
+        VStack(spacing: 2) {
+          ProgressView(value: min(1, player.position / player.duration)).tint(Theme.accent)
+          HStack {
+            Text(PlayerBar.time(player.position)).font(.caption).foregroundStyle(Theme.dim)
+            Spacer()
+            Text(PlayerBar.time(player.duration)).font(.caption).foregroundStyle(Theme.dim)
+          }
+        }
+        .padding(.horizontal, 18).padding(.bottom, 10)
+      }
+    }
+    .background(Theme.bg)
+    .onAppear { if !finding { model.open(bookId: bookID) } }
+    .onChange(of: player.position) { _, _ in
+      if case .ready = model.state { model.followAudio() }
+    }
+    .focusable()
+    .focusEffectDisabled()
+    .onKeyPress(.leftArrow) { turn(model.currentPage - 1); return .handled }
+    .onKeyPress(.rightArrow) { turn(model.currentPage + 1); return .handled }
+    .onKeyPress(.space) { player.toggle(); return .handled }
+  }
+
+  private func turn(_ page: Int) {
+    let clamped = min(max(0, page), model.pageCount - 1)
+    model.userTurned(to: clamped, store: store, player: player)
+  }
+
+  @ViewBuilder private var content: some View {
+    if finding {
+      FindEBookView(bookID: bookID) {
+        finding = false
+        model.open(bookId: bookID)
+      }
+    } else {
+      stateContent
+    }
+  }
+
+  @ViewBuilder private var stateContent: some View {
+    if case .ready = model.state {
+      VStack(spacing: 0) {
+        ScrollView {
+          Text(model.pages.indices.contains(model.currentPage) ? model.pages[model.currentPage] : "")
+            .font(.system(size: model.fontSize, design: .serif))
+            .lineSpacing(model.fontSize * 0.5)
+            .foregroundStyle(Theme.text)
+            .textSelection(.enabled)
+            .frame(maxWidth: 680, alignment: .leading)
+            .padding(30)
+            .frame(maxWidth: .infinity)
+        }
+        HStack(spacing: 16) {
+          Button { turn(model.currentPage - 1) } label: { Image(systemName: "chevron.backward") }
+            .disabled(model.currentPage == 0)
+          Text("Page \(model.currentPage + 1) of \(model.pageCount)")
+            .font(.callout).foregroundStyle(Theme.sub)
+            .frame(minWidth: 120)
+          Button { turn(model.currentPage + 1) } label: { Image(systemName: "chevron.forward") }
+            .disabled(model.currentPage >= model.pageCount - 1)
+          Spacer()
+          Button("Find another edition…") { finding = true }
+            .font(.callout)
+        }
+        .padding(.horizontal, 22).padding(.vertical, 10)
+        .background(Theme.card)
+      }
+    } else if case .failed(let msg) = model.state {
+      if msg == "no-ebook" {
+        FindEBookView(bookID: bookID) {
+          finding = false
+          model.open(bookId: bookID)
+        }
+      } else {
+        VStack(spacing: 12) {
+          Image(systemName: "book")
+            .font(.system(size: 36)).foregroundStyle(Theme.dim)
+          Text(msg).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
+          HStack {
+            Button("Try again") { model.open(bookId: bookID) }
+            Button("Find another ebook…") { finding = true }
+          }
+        }
+        .padding(30)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    } else {
+      VStack(spacing: 10) {
+        ProgressView().tint(Theme.accent)
+        Text("Opening the ebook…").foregroundStyle(Theme.sub)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+}
+
+/// "Find eBook" screen: Gutenberg + Internet Archive + Pirate Bay results
+/// with one-tap Get; shown when a book has no ebook (or to replace it).
+struct FindEBookView: View {
+  let bookID: String
+  var onFound: () -> Void
+
+  @State private var query = ""
+  @State private var sections: [(source: String, hits: [EbookHit])] = []
+  @State private var busy = false
+  @State private var searched = false
+  @State private var lib = EbookLibrary.shared
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Image(systemName: "magnifyingglass").foregroundStyle(Theme.dim)
+        TextField("Search ebooks…", text: $query)
+          .textFieldStyle(.plain)
+          .onSubmit { run() }
+        Button { run() } label: { Image(systemName: "arrow.clockwise") }
+          .disabled(busy)
+      }
+      .padding(10)
+      .background(RoundedRectangle(cornerRadius: 8).fill(Theme.card))
+      .padding([.horizontal, .top], 16)
+
+      if busy {
+        Spacer(); ProgressView().tint(Theme.accent); Spacer()
+      } else {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 4) {
+            ForEach(sections, id: \.source) { section in
+              if !section.hits.isEmpty {
+                Text(section.source)
+                  .font(.headline).foregroundStyle(Theme.sub)
+                  .padding(.top, 12).padding(.bottom, 2)
+                ForEach(section.hits) { hit in row(hit) }
+              }
+            }
+            if searched && sections.allSatisfy({ $0.hits.isEmpty }) {
+              ContentUnavailableView("No ebooks found",
+                systemImage: "book.closed",
+                description: Text("Try different words from the title, or another source."))
+                .padding(.top, 40)
+            }
+          }
+          .padding(.horizontal, 16).padding(.bottom, 16)
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .onAppear {
+      if query.isEmpty {
+        // Book titles carry " - Author" on the phone grid — keep it, search
+        // engines handle it; strip the reader-only suffix for tidiness.
+        query = Self.cleanTitle(storeTitle())
+      }
+      run()
+    }
+  }
+
+  @Environment(LibraryStore.self) private var store
+
+  private func storeTitle() -> String {
+    (store.entry(bookID)?["title"] as? String) ?? "ebook"
+  }
+
+  private static func cleanTitle(_ t: String) -> String {
+    t.components(separatedBy: " - ").first ?? t
+  }
+
+  @ViewBuilder private func row(_ hit: EbookHit) -> some View {
+    HStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(hit.title).font(.callout).foregroundStyle(Theme.text).lineLimit(2)
+        HStack(spacing: 6) {
+          Text(hit.subtitle).font(.caption).foregroundStyle(Theme.dim).lineLimit(1)
+          if let s = hit.sizeText {
+            Text("•").font(.caption).foregroundStyle(Theme.dim)
+            Text(s).font(.caption).foregroundStyle(Theme.dim)
+          }
+        }
+      }
+      Spacer()
+      if let frac = lib.downloading[hit.key] {
+        ProgressView(value: frac).progressViewStyle(.circular)
+          .tint(Theme.good).controlSize(.small).frame(width: 26)
+      } else {
+        Button("Get") {
+          Task {
+            await lib.fetch(hit: hit, for: bookID)
+            if lib.justDownloadedID == bookID { onFound() }
+          }
+        }
+      }
+    }
+    .padding(.vertical, 6).padding(.horizontal, 10)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.card.opacity(0.6)))
+  }
+
+  private func run() {
+    let q = query.trimmingCharacters(in: .whitespaces)
+    guard !q.isEmpty, !busy else { return }
+    busy = true
+    Task {
+      let result = await EbookSearch.search(q)
+      sections = result
+      busy = false
+      searched = true
+    }
+  }
+}

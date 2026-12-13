@@ -57,6 +57,7 @@ struct AudibolaApp: App {
         Button("Play/Pause") { PlayerModel.shared.toggle() }.keyboardShortcut("p")
         Button("Back 30 Seconds") { PlayerModel.shared.skip(-30) }.keyboardShortcut(.leftArrow)
         Button("Forward 30 Seconds") { PlayerModel.shared.skip(30) }.keyboardShortcut(.rightArrow)
+        Button("Read Along (ebook)") { LibraryStore.shared.toggleReader() }.keyboardShortcut("r")
         Button("Close Player") { PlayerModel.shared.close() }
           .keyboardShortcut("w", modifiers: [.command, .shift])
       }

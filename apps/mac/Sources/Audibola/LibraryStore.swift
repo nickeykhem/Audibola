@@ -18,6 +18,18 @@ public final class LibraryStore {
   var path: [BookRef] = []
   /// Selected sidebar tab (lives here so toolbar/Deep actions can switch it).
   var tab: Tab = .library
+  /// Reader overlay (ebook page view) over the main window.
+  var readerOpen = false
+
+  /// ⌘R: toggle the reader for whatever is playing.
+  func toggleReader() {
+    if PlayerModel.shared.bookId == nil {
+      lastError = "Play a book first — then ⌘R reads along with you."
+      readerOpen = false
+      return
+    }
+    readerOpen.toggle()
+  }
 
   private init() {}
 

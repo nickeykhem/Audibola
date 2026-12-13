@@ -158,8 +158,8 @@ public final class DownloadsModel {
 
 // MARK: - URLSession download with per-file progress
 
-private func downloadFile(session: URLSession, owner: String, from url: URL, to dest: URL,
-                          onProgress: @escaping @Sendable (Double) -> Void) async throws {
+func downloadFile(session: URLSession, owner: String, from url: URL, to dest: URL,
+                  onProgress: @escaping @Sendable (Double) -> Void) async throws {
   _ = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
     let task = session.downloadTask(with: url)
     DownloadsBridge.shared.attach(task.taskIdentifier, owner: owner, task: task, cont: cont, dest: dest, onProgress: onProgress)

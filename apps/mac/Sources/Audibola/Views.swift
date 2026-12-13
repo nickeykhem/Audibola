@@ -101,6 +101,14 @@ struct RootView: View {
     } message: {
       Text(store.lastError ?? "")
     }
+    // Read-along ebook overlay (⌘R / player bar button).
+    .overlay {
+      if store.readerOpen, let id = player.bookId {
+        ReaderOverlay(bookID: id)
+          .transition(.move(edge: .trailing).combined(with: .opacity))
+      }
+    }
+    .animation(.smooth(duration: 0.25), value: store.readerOpen)
   }
 
   @ViewBuilder private var detail: some View {
@@ -195,6 +203,13 @@ struct BookDetailView: View {
             Button { Task { await store.download(id: bookID) } } label: {
               Label("Download on TorBox", systemImage: "arrow.down.circle")
             }
+          }
+
+          Button {
+            store.readerOpen = true
+          } label: {
+            Label(EbookLibrary.shared.hasEbook(bookID) ? "Read Along" : "Find eBook",
+                  systemImage: "book.pages")
           }
 
           Spacer()
@@ -840,6 +855,7 @@ enum GitHub {
 
 struct PlayerBar: View {
   @Environment(PlayerModel.self) private var player
+  @Environment(LibraryStore.self) private var store
   @State private var scrubValue = 0.0
 
   var body: some View {
@@ -917,6 +933,11 @@ struct PlayerBar: View {
       }
       .menuStyle(.borderlessButton)
       .frame(width: 56)
+
+      // Read along: ebook pages synced to this audiobook.
+      Button { store.readerOpen = true } label: { Image(systemName: "book.pages") }
+        .buttonStyle(.borderless)
+        .help("Read along in the ebook (⌘R)")
 
       Button { player.close() } label: { Image(systemName: "xmark.circle") }
         .buttonStyle(.borderless).help("Close player")

@@ -354,4 +354,41 @@ enum TorBox {
     return ResolveResult(ready: true, status: "ok",
                          files: files.map { StreamFile(title: $0.filename, url: $0.url, filename: $0.filename, size: $0.size) })
   }
+
+  /// "Find eBook" Pirate-Bay path: make sure the torrent is on TorBox and
+  /// return a download link for its LARGEST ebook-shaped file. Reuses the
+  /// audio resolver's plumbing but the ebook extension filter.
+  static func ebookDownload(apiKey: String, magnet: String) async throws -> StreamFile {
+    let hash = infohashFromMagnet(magnet)
+    let list = try await getMyList(apiKey)
+    var torrent = hash.flatMap { pickByHash(list, $0) }
+    if torrent == nil {
+      let added = try await createTorrent(apiKey, magnet, addOnlyIfCached: false)
+      if let id = asNum(added["torrent_id"]) {
+        torrent = try await getMyList(apiKey, id: Int64(id)).first
+      }
+      if torrent == nil, let hash { torrent = pickByHash(try await getMyList(apiKey), hash.lowercased()) }
+    }
+    guard let torrent else { throw APIError.http(0, "Queued on TorBox. Try again shortly.") }
+    guard filesReady(torrent) else { throw APIError.http(0, waitingStatus(torrent)) }
+
+    let ebookExts: Set<String> = ["epub", "mobi", "azw3", "lit", "pdb", "fb2", "pdf", "txt"]
+    let matched = ((torrent["files"]).flatMap(asArray) ?? []).compactMap(asDict)
+      .filter { f in
+        let n = ((asStr(f["short_name"]) ?? asStr(f["name"])) ?? "").lowercased()
+        return ebookExts.contains((n as NSString).pathExtension)
+      }
+      .sorted { (asNum($0["size"]) ?? 0) > (asNum($1["size"]) ?? 0) }
+    guard let top = matched.first else {
+      throw APIError.http(0, "No ebook file in this torrent.")
+    }
+    let torrentId = asStr(torrent["id"]) ?? asNum(torrent["id"]).map { String(Int64($0)) } ?? ""
+    let fileId = asStr(top["id"]) ?? asNum(top["id"]).map { String(Int64($0)) } ?? ""
+    let raw = (asStr(top["short_name"]) ?? asStr(top["name"])) ?? "book.epub"
+    let filename = raw.split(separator: "/").last.map(String.init) ?? "book.epub"
+    let url = try await requestDownloadLink(apiKey, torrentId, fileId)
+    let size = asNum(top["size"])
+    return StreamFile(title: filename, url: url, filename: filename,
+                      size: (size ?? 0) > 0 ? Int64(size!) : nil)
+  }
 }
