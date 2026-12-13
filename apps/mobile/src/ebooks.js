@@ -221,6 +221,33 @@ export async function searchEbooks(query, { fetchJsonImpl = fetchJson } = {}) {
   return { gutenberg, internetArchive: ia, openLibrary, pirateBay };
 }
 
+// Sources we can't fetch in-app (login/JS walls): tap a row, the phone's
+// BROWSER opens the search — the user's Z-Library login lives there, and
+// downloads land in the browser's Downloads folder for Import below.
+export function browserSearchLinks(query) {
+  const q = sanitizeQuery(query);
+  if (!q) return [];
+  const e = encodeURIComponent(q);
+  return [
+    { name: "Z-Library", url: `https://z-library.sk/search/${e}` },
+    { name: "Anna's Archive", url: `https://annas-archive.org/search?q=${e}` },
+  ];
+}
+
+// Import an ebook the user downloaded in the browser (DocumentPicker hands
+// us a copied file:// uri). Replaces whatever ebook the book had before.
+// Returns the stored file name.
+export async function importEbookFile(bookId, fileUri, fileName) {
+  const name = String(fileName || "book.epub").split("/").pop().replace(/[\\]/g, "_");
+  const ext = (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "").toLowerCase();
+  if (!["epub", "txt", "pdf"].includes(ext)) throw new Error("Pick an epub, txt or pdf file.");
+  await deleteEbook(bookId);
+  const dir = ebookDirFor(bookId);
+  await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  await FileSystem.copyAsync({ from: fileUri, to: dir + name });
+  return name;
+}
+
 // MARK: storage
 
 export function ebookDirFor(bookId) {

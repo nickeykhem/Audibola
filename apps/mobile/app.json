@@ -2,7 +2,7 @@
   "expo": {
     "name": "Audibola",
     "slug": "audibola",
-    "version": "4.9.2",
+    "version": "4.9.3",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#15101c",
@@ -61,5 +61,5 @@
       "./plugins/withListeningWidget"
     ]
   },
-  "version": "4.9.2"
+  "version": "4.9.3"
 }

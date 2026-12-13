@@ -142,4 +142,20 @@ final class AudibolaTests: XCTestCase {
     XCTAssertEqual(v.count, 2)
     XCTAssertFalse(v.joined().contains("~")) // ~ 400s on archive.org
   }
+
+  func testBrowserLinksUseSanitizedTitle() {
+    let links = EbookSearch.browserLinks("Kill Me If You Can Book 1 - Cody Bray")
+    XCTAssertEqual(links.count, 2)
+    XCTAssertEqual(links[0].url, "https://z-library.sk/search/Kill%20Me%20If%20You%20Can")
+    XCTAssertEqual(links[1].url, "https://annas-archive.org/search?q=Kill%20Me%20If%20You%20Can")
+    XCTAssertTrue(EbookSearch.browserLinks("").isEmpty)
+  }
+
+  @MainActor
+  func testImportFileRejectsNonEbooks() throws {
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString).jpg")
+    try Data("x".utf8).write(to: tmp)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    XCTAssertNil(EbookLibrary.shared.importFile(tmp, for: "test:\(UUID().uuidString)"))
+  }
 }

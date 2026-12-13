@@ -9,6 +9,7 @@ jest.mock("expo-file-system/legacy", () => ({
   readDirectoryAsync: jest.fn(async () => []),
   readAsStringAsync: jest.fn(async () => ""),
   downloadAsync: jest.fn(async () => ({ status: 200 })),
+  copyAsync: jest.fn(async () => {}),
 }));
 jest.mock("../solo/settings", () => ({ getTorboxKey: jest.fn(async () => "k") }));
 
@@ -17,7 +18,7 @@ import {
   stripHtml, decodeEntities, pickSpineHrefs, paginate,
   pageForPosition, positionForPage, ebookDirFor,
   parseGutendex, parseIaSearch, pickIaFile, parseApibayEbooks,
-  parseOpenLibrary, sanitizeQuery, iaQueryVariants,
+  parseOpenLibrary, sanitizeQuery, iaQueryVariants, browserSearchLinks, importEbookFile,
   searchEbooks, epubTextFromBase64,
 } from "../ebooks";
 
@@ -253,6 +254,33 @@ describe("searchEbooks", () => {
     const res = await searchEbooks("  ", { fetchJsonImpl: async () => { fetched += 1; return {}; } });
     expect(fetched).toBe(0);
     expect(res.gutenberg).toEqual([]);
+  });
+});
+
+describe("browser search links (login-walled sources)", () => {
+  test("Z-Library + Anna's Archive get the sanitized title", () => {
+    const links = browserSearchLinks("Kill Me If You Can Book 1 - Cody Bray");
+    expect(links).toHaveLength(2);
+    expect(links[0]).toEqual({ name: "Z-Library", url: "https://z-library.sk/search/Kill%20Me%20If%20You%20Can" });
+    expect(links[1].url).toBe("https://annas-archive.org/search?q=Kill%20Me%20If%20You%20Can");
+  });
+  test("empty title gives no links", () => {
+    expect(browserSearchLinks("")).toEqual([]);
+  });
+});
+
+describe("importEbookFile", () => {
+  const FileSystem = require("expo-file-system/legacy");
+  test("copies an epub into the book's folder", async () => {
+    FileSystem.copyAsync.mockClear();
+    const name = await importEbookFile("bk1", "file:///cache/Kill%20Me.epub".replace("%20", " "), "Kill Me If You Can - Cody Bray.epub");
+    expect(name).toBe("Kill Me If You Can - Cody Bray.epub");
+    const to = FileSystem.copyAsync.mock.calls[0][0].to;
+    expect(to.startsWith("file:///data/docs/ebooks/")).toBe(true);
+    expect(to.endsWith("/Kill Me If You Can - Cody Bray.epub")).toBe(true);
+  });
+  test("rejects files that are not ebooks", async () => {
+    await expect(importEbookFile("bk1", "file:///x/photo.jpg", "photo.jpg")).rejects.toThrow(/epub/);
   });
 });
 

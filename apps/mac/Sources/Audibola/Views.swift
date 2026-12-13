@@ -105,6 +105,7 @@ struct RootView: View {
     .overlay {
       if store.readerOpen, let id = player.bookId {
         ReaderOverlay(bookID: id)
+          .id(store.readerReload)
           .transition(.move(edge: .trailing).combined(with: .opacity))
       }
     }

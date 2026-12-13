@@ -20,6 +20,8 @@ public final class LibraryStore {
   var tab: Tab = .library
   /// Reader overlay (ebook page view) over the main window.
   var readerOpen = false
+  /// Bumped when an imported ebook should replace what the reader shows.
+  var readerReload = 0
 
   /// ⌘R: toggle the reader for whatever is playing.
   func toggleReader() {
@@ -175,6 +177,18 @@ public final class LibraryStore {
   public func handleDrop(_ urls: [URL]) -> Bool {
     let audioExts: Set<String> = ["mp3", "m4a", "m4b", "m4p", "mp4", "aac", "alac",
                                   "flac", "wav", "aiff", "aif", "ogg", "opus"]
+    let ebookExts: Set<String> = ["epub", "txt", "pdf", "mobi", "azw3", "fb2"]
+    // Ebook drop: import for the book being listened to (never plays).
+    if let book = PlayerModel.shared.bookId,
+       let drop = urls.first(where: { $0.isFileURL && ebookExts.contains($0.pathExtension.lowercased()) }),
+       !urls.contains(where: { audioExts.contains($0.pathExtension.lowercased()) }) {
+      if EbookLibrary.shared.importFile(drop, for: book) != nil {
+        if readerOpen { readerReload += 1 }
+        return true
+      }
+      lastError = "Couldn't import \(drop.lastPathComponent)."
+      return false
+    }
     var lastID: String?
     for url in urls {
       if url.isFileURL, audioExts.contains(url.pathExtension.lowercased()),

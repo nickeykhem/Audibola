@@ -71,7 +71,19 @@ enum EbookSearch {
     return joined.isEmpty ? raw.trimmingCharacters(in: .whitespaces) : joined
   }
 
-  /// IA search variants, best first: exact phrase, then loose words.
+  /// Sources we can't fetch in-app (login/JS walls): open the browser, the
+  /// user's Z-Library session lives there; downloads come back via Import.
+  static func browserLinks(_ query: String) -> [(name: String, url: String)] {
+    let q = sanitizeQuery(query)
+    guard !q.isEmpty else { return [] }
+    let e = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
+    return [
+      (name: "Z-Library", url: "https://z-library.sk/search/\(e)"),
+      (name: "Anna's Archive", url: "https://annas-archive.org/search?q=\(e)"),
+    ]
+  }
+
+  /// Internet Archive variants, best first: exact phrase, then loose words.
   /// (The ~ fuzzy operator is NOT valid here — it errors with
   /// "a reserved character appears at an unexpected position".)
   static func iaQueryVariants(_ title: String) -> [String] {
@@ -273,6 +285,29 @@ final class EbookLibrary {
   }
 
   func hasEbook(_ bookId: String) -> Bool { ebookFile(for: bookId) != nil }
+
+  /// Import a file the user downloaded in the browser (replaces the current
+  /// ebook for this book). Returns the stored file name, nil if not an ebook.
+  @discardableResult
+  func importFile(_ url: URL, for bookId: String) -> String? {
+    let ext = url.pathExtension.lowercased()
+    guard ["epub", "txt", "pdf", "mobi", "azw3", "fb2"].contains(ext),
+          FileManager.default.fileExists(atPath: url.path) else { return nil }
+    delete(for: bookId)
+    let dest = dir(bookId).appendingPathComponent(url.lastPathComponent)
+    try? FileManager.default.createDirectory(at: dir(bookId), withIntermediateDirectories: true)
+    do {
+      if url.startAccessingSecurityScopedResource() {
+        defer { url.stopAccessingSecurityScopedResource() }
+        try FileManager.default.copyItem(at: url, to: dest)
+      } else {
+        try FileManager.default.copyItem(at: url, to: dest)
+      }
+      return url.lastPathComponent
+    } catch {
+      return nil
+    }
+  }
 
   func delete(for bookId: String) {
     try? FileManager.default.removeItem(at: dir(bookId))
@@ -697,6 +732,30 @@ struct FindEBookView: View {
       .padding(10)
       .background(RoundedRectangle(cornerRadius: 8).fill(Theme.card))
       .padding([.horizontal, .top], 16)
+
+      // Login-walled sources: browser does those; Import brings the file back.
+      HStack(spacing: 8) {
+        Button {
+          let panel = NSOpenPanel()
+          panel.allowsMultipleSelection = false
+          panel.canChooseDirectories = false
+          panel.message = "Choose the ebook you downloaded in the browser"
+          panel.allowedFileTypes = ["epub", "txt", "pdf", "mobi", "azw3", "fb2"]
+          if panel.runModal() == .OK, let url = panel.url,
+             EbookLibrary.shared.importFile(url, for: bookID) != nil {
+            onFound()
+          }
+        } label: { Label("Import file…", systemImage: "square.and.arrow.down") }
+        Spacer()
+        ForEach(EbookSearch.browserLinks(query.isEmpty ? ((LibraryStore.shared.library[bookID]?["title"] as? String) ?? "") : query), id: \.name) { link in
+          Button("\(link.name) ↗") {
+            if let u = URL(string: link.url) { NSWorkspace.shared.open(u) }
+          }
+          .buttonStyle(.link)
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 6)
 
       if busy {
         Spacer(); ProgressView().tint(Theme.accent); Spacer()

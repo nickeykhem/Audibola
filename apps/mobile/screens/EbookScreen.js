@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, TouchableOpacity, ScrollView, StyleSheet, TextInput, ActivityIndicator } from "react-native";
+import { View, Text, TouchableOpacity, ScrollView, StyleSheet, TextInput, ActivityIndicator, Linking } from "react-native";
 import { useProgress, useActiveMediaItem } from "@rntp/player";
+import * as DocumentPicker from "expo-document-picker";
 import { theme } from "../src/theme";
 import { seekTo, checkpointPlayback } from "../src/player";
 import { useScreenPad } from "../src/layout";
@@ -10,6 +11,8 @@ import {
   readEbookPages,
   searchEbooks,
   downloadEbook,
+  browserSearchLinks,
+  importEbookFile,
   sanitizeQuery,
   pageForPosition,
   positionForPage,
@@ -171,10 +174,24 @@ export default function EbookScreen({ nav, params = {} }) {
     );
   }
 
+  async function pickFile() {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({ type: "*/*", copyToCacheDirectory: true });
+      if (res.canceled) return;
+      const asset = (res.assets || [])[0];
+      if (!asset) return;
+      await importEbookFile(bookId, asset.uri, asset.name);
+      await loadReader();
+    } catch (e) {
+      setError((e && e.message) || "Couldn't import that file.");
+    }
+  }
+
   // "none" | "pdf" — the find-an-ebook screen.
   const sections = results
     ? Object.entries(results).filter(([, rows]) => rows.length)
     : [];
+  const browserLinks = browserSearchLinks(title);
   return (
     <View style={[styles.wrap, { paddingTop: topPad }]}>
       <BackRow nav={nav} />
@@ -199,8 +216,22 @@ export default function EbookScreen({ nav, params = {} }) {
         </TouchableOpacity>
       </View>
       <ScrollView style={styles.results}>
+        <View style={styles.browserRow}>
+          <TouchableOpacity style={styles.importChip} onPress={pickFile}>
+            <Text style={styles.importChipText}>Import file…</Text>
+          </TouchableOpacity>
+          {browserLinks.map((l) => (
+            <TouchableOpacity
+              key={l.name}
+              style={styles.browserChip}
+              onPress={() => Linking.openURL(l.url).catch(() => setError("No browser found."))}
+            >
+              <Text style={styles.browserChipText}>{l.name} ↗</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
-        {!results && !error ? <Text style={styles.empty}>Project Gutenberg · Internet Archive · Open Library · The Pirate Bay — search to see sources.</Text> : null}
+        {!results && !error ? <Text style={styles.empty}>Project Gutenberg · Internet Archive · Open Library · The Pirate Bay — or use the browser links above and import the file.</Text> : null}
         {sections.map(([source, rows]) => (
           <View key={source}>
             <Text style={styles.sectionHead}>{SOURCE_LABELS[source] || source}</Text>
@@ -269,6 +300,11 @@ const styles = StyleSheet.create({
   searchBtn: { backgroundColor: theme.accent, borderRadius: 10, paddingHorizontal: 16, justifyContent: "center" },
   searchBtnText: { color: "#fff", fontSize: 14, fontWeight: "700" },
   results: { flex: 1 },
+  browserRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 10 },
+  importChip: { backgroundColor: theme.accent, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 7 },
+  importChipText: { color: "#fff", fontSize: 13, fontWeight: "800" },
+  browserChip: { backgroundColor: theme.card, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 7 },
+  browserChipText: { color: theme.text, fontSize: 13, fontWeight: "600" },
   errorText: { color: "#ff6b6b", fontSize: 13, marginBottom: 8 },
   sectionHead: { color: theme.dim, fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.6, marginTop: 12, marginBottom: 6 },
   row: {
