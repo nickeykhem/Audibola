@@ -4,18 +4,24 @@
 export const REPO = "nickeykhem/Audibola";
 
 // -> { version: "4.8.2", apkUrl: "…apk" | null, notes: "…" }
+// Uses the release LIST (not /latest): this repo carries two release lines
+// (Android vX.Y.Z and Mac mac-vX.Y.Z) and whichever was tagged last owns the
+// "latest" flag — the app needs the newest release that HAS an APK.
 export async function latestRelease() {
-  const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+  const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=15`, {
     headers: { accept: "application/vnd.github+json" },
   });
   if (!res.ok) throw new Error(`GitHub said HTTP ${res.status}.`);
-  const j = await res.json().catch(() => null);
-  if (!j || !j.tag_name) throw new Error("GitHub gave us a strange answer.");
-  const asset = (j.assets || []).find(
-    (a) =>
-      (a.content_type || "") === "application/vnd.android.package-archive" ||
-      /\.apk$/i.test(a.name || "")
-  );
+  const list = await res.json().catch(() => null);
+  if (!Array.isArray(list) || list.length === 0) throw new Error("GitHub gave us a strange answer.");
+  const pick = (r) =>
+    (r.assets || []).find(
+      (a) =>
+        (a.content_type || "") === "application/vnd.android.package-archive" ||
+        /\.apk$/i.test(a.name || "")
+    );
+  const j = list.find((r) => !r.draft && !r.prerelease && pick(r)) || list[0];
+  const asset = pick(j);
   return {
     version: String(j.tag_name).replace(/^v/, ""),
     latestVersion: String(j.tag_name).replace(/^v/, ""),
