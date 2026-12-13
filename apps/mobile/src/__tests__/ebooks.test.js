@@ -17,6 +17,7 @@ import {
   stripHtml, decodeEntities, pickSpineHrefs, paginate,
   pageForPosition, positionForPage, ebookDirFor,
   parseGutendex, parseIaSearch, pickIaFile, parseApibayEbooks,
+  parseOpenLibrary, sanitizeQuery, iaQueryVariants,
   searchEbooks, epubTextFromBase64,
 } from "../ebooks";
 
@@ -146,34 +147,106 @@ describe("search parsers", () => {
   });
 });
 
+describe("sanitizeQuery (library title → search title)", () => {
+  test("cuts the ABB author suffix and book numbers", () => {
+    expect(sanitizeQuery("Kill Me If You Can Book 1 - Cody Bray")).toBe("Kill Me If You Can");
+    expect(sanitizeQuery("Dune Book 1 - Frank Herbert")).toBe("Dune");
+  });
+  test("drops parentheticals, years and qualifier tails", () => {
+    expect(sanitizeQuery("Dune (1965) - Frank Herbert")).toBe("Dune");
+    expect(sanitizeQuery("Nineteen Eighty-Four - George Orwell 1949")).toBe("Nineteen Eighty-Four");
+    expect(sanitizeQuery("Project Hail Mary: A Novel - Andy Weir")).toBe("Project Hail Mary:");
+  });
+  test("never strips a title into nothing", () => {
+    expect(sanitizeQuery("1984 - George Orwell")).toBe("1984");
+    expect(sanitizeQuery("The Road - Cormac McCarthy")).toBe("Road");
+    expect(sanitizeQuery("")).toBe("");
+  });
+});
+
+describe("iaQueryVariants", () => {
+  test("exact phrase first, loose words second — no ~ operator anywhere", () => {
+    const [phrase, loose] = iaQueryVariants("Dune");
+    expect(phrase).toBe('title:("Dune") AND mediatype:(texts)');
+    expect(loose).toBe("title:(Dune) AND mediatype:(texts)");
+    expect(phrase + loose).not.toContain("~");
+  });
+});
+
+describe("parseOpenLibrary", () => {
+  test("keeps only rows with an archive.org id and a real ebook", () => {
+    const rows = parseOpenLibrary({ docs: [
+      { title: "Kill Me If You Can", author_name: ["Cody Bray"], ebook_access: "public_dom...", ia: ["killme0000bray", "isbn_x"] },
+      { title: "No IA", author_name: ["X"], ebook_access: "borrowable" },
+      { title: "No ebook", author_name: ["Y"], ebook_access: "no_ebook", ia: "zz" },
+    ] });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ key: "o:killme0000bray", ia: "killme0000bray", subtitle: "Cody Bray" });
+  });
+  test("skips identifiers the IA section already shows", () => {
+    const rows = parseOpenLibrary({ docs: [{ title: "Dup", ebook_access: "public", ia: "dup1" }] }, { skipIdentifiers: new Set(["dup1"]) });
+    expect(rows).toEqual([]);
+  });
+});
+
 describe("searchEbooks", () => {
   const impl = (map) => async (url) => {
     for (const [frag, val] of Object.entries(map)) if (url.includes(frag)) return typeof val === "function" ? val(url) : val;
     throw new Error(`unstubbed ${url}`);
   };
-  test("merges three sources; IA entries survive only with a file", async () => {
-    const res = await searchEbooks("dune herbert", { fetchJsonImpl: impl({
-      "gutendex.com": { results: [{ id: 9, title: "Dune", formats: { "application/epub+zip": "https://g/d.epub" } }] },
+  test("merges all four sources with sanitized titles; IA entries need a file", async () => {
+    let sawGutendexQuery = "";
+    const res = await searchEbooks("Kill Me If You Can Book 1 - Cody Bray", { fetchJsonImpl: impl({
+      "gutendex.com": (u) => { sawGutendexQuery = decodeURIComponent(u); return { results: [] }; },
       "advancedsearch.php": { response: { docs: [
-        { identifier: "dune_ok", title: "Dune" },
-        { identifier: "dune_borrowed", title: "Dune (lending)" },
+        { identifier: "ok1", title: "Kill Me If You Can" },
+        { identifier: "borrowed1", title: "Kill Me If You Can (lending)" },
       ] } },
-      "metadata/dune_ok": { files: [{ name: "dune.epub", size: "99" }] },
-      "metadata/dune_borrowed": { files: [{ name: "scan.pdf" }] },
-      "apibay.org": [{ name: "Dune (1984)", info_hash: "aa", seeds: "9", size: "2000000" }],
+      "metadata/ok1": { files: [{ name: "k.epub", size: "99" }] },
+      "metadata/borrowed1": { files: [{ name: "scan.pdf" }] },
+      "apibay.org": [{ name: "Kill Me If You Can", info_hash: "aa", seeds: "9", size: "2000000" }],
+      "openlibrary.org": { docs: [{ title: "Kill Me, If You Can", author_name: ["Other"], ebook_access: "public_dom...", ia: "olonly1" }] },
+      "metadata/olonly1": { files: [{ name: "o.epub", size: "50" }] },
     }) });
-    expect(res.gutenberg).toHaveLength(1);
-    expect(res.internetArchive.map((r) => r.key)).toEqual(["a:dune_ok"]);
-    expect(res.internetArchive[0].url).toContain("archive.org/download/dune_ok/dune.epub");
+    expect(sawGutendexQuery).toContain("Kill Me If You Can"); // no "Book 1", no author
+    expect(sawGutendexQuery).not.toContain("Cody");
+    expect(res.internetArchive.map((r) => r.key)).toEqual(["a:ok1"]);
+    expect(res.openLibrary.map((r) => r.key)).toEqual(["o:olonly1"]);
+    expect(res.openLibrary[0].url).toContain("archive.org/download/olonly1/o.epub");
     expect(res.pirateBay).toHaveLength(1);
+  });
+  test("IA falls back to loose words when the exact phrase finds nothing", async () => {
+    let iaCalls = 0;
+    await searchEbooks("Dune", { fetchJsonImpl: impl({
+      "gutendex.com": { results: [] },
+      "apibay.org": [],
+      "openlibrary.org": { docs: [] },
+      "advancedsearch.php": (u) => {
+        iaCalls += 1;
+        if (iaCalls === 1) return { response: { docs: [] } }; // phrase: nothing
+        return { response: { docs: [{ identifier: "dune00herb", title: "Dune" }] } }; // loose: hit
+      },
+      "metadata/dune00herb": { files: [{ name: "dune.epub", size: "10" }] },
+    }) });
+    expect(iaCalls).toBe(2);
+  });
+  test("IA error bodies (HTTP 200 + error json) do not sink the search", async () => {
+    const res = await searchEbooks("Dune", { fetchJsonImpl: impl({
+      "gutendex.com": { results: [] },
+      "apibay.org": [],
+      "openlibrary.org": { docs: [] },
+      "advancedsearch.php": { error: "a reserved character appears at an unexpected position" },
+    }) });
+    expect(res.internetArchive).toEqual([]);
   });
   test("one source down does not sink the others", async () => {
     const res = await searchEbooks("dune", { fetchJsonImpl: impl({
       "gutendex.com": null,
       "advancedsearch.php": { response: { docs: [] } },
       "apibay.org": [],
+      "openlibrary.org": null,
     }) });
-    expect(res).toMatchObject({ gutenberg: [], internetArchive: [], pirateBay: [] });
+    expect(res).toMatchObject({ gutenberg: [], internetArchive: [], openLibrary: [], pirateBay: [] });
   });
   test("empty query returns empty sections without fetching", async () => {
     let fetched = 0;

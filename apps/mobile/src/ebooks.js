@@ -79,51 +79,146 @@ export function parseApibayEbooks(json) {
   return out;
 }
 
+// "Find eBook" query hygiene: library titles arrive as
+// "Kill Me If You Can Book 1 - Cody Bray" (ABB format). Every source wants
+// just the book title: cut the author suffix, series/book markers,
+// parentheticals, a trailing year, and library-style qualifiers.
+export function sanitizeQuery(raw) {
+  const steps = [
+    (s) => s.split(/\s+-\s+/)[0], // "Title - Author" → Title
+    (s) => s.replace(/\((?:[^()]*)\)/g, " "), // drop (whatever)
+    (s) => s.replace(/\[(?:[^\]]*)\]/g, " "), // drop [whatever]
+    (s) => s.replace(/\b(?:book|part|vol|volume|cd)\s+[\ivx0-9]+\b/gi, " "),
+    (s) => s.replace(/\b(?:a|the)?\s*(novel|memoir|autobiography|biography|audiobook)s?\b\s*$/i, " "),
+    (s) => s.replace(/\b(?:1[5-9]\d{2}|20\d{2})\b\s*$/g, " "), // trailing year
+    (s) => s.replace(/["'“”]+/g, " "),
+    (s) => (s.length > 3 ? s.replace(/^(?:a|the)\s+/i, "").trim() : s),
+  ];
+  let s = String(raw || "").trim();
+  for (const step of steps) {
+    const next = step(s).replace(/\s+/g, " ").replace(/\s+([:,.!?;])/g, "$1").trim();
+    if (next) s = next; // never strip a title into nothing (e.g. "1984")
+  }
+  return s;
+}
+
+// IA search variants, best first: exact phrase, then loose words.
+// (The ~ fuzzy operator is NOT valid here — it 400s with
+// "reserved character appears at an unexpected position".)
+export function iaQueryVariants(title) {
+  const t = String(title || "").trim();
+  if (!t) return [];
+  return [`title:("${t}") AND mediatype:(texts)`, `title:(${t}) AND mediatype:(texts)`];
+}
+
+// Open Library rows → only books with an archive.org id are usable
+// (that's where the downloadable epub/txt actually lives).
+export function parseOpenLibrary(json, { skipIdentifiers = new Set() } = {}) {
+  const docs = (json && json.docs) || [];
+  const out = [];
+  for (const d of docs) {
+    // OL's `ia` is sometimes a single id, sometimes a list of them.
+    const iaId = Array.isArray(d.ia) ? d.ia.find((x) => typeof x === "string") : d.ia;
+    if (!iaId || typeof iaId !== "string" || skipIdentifiers.has(iaId)) continue;
+    if (d.ebook_access === "no_ebook" || d.ebook_access === "unavailable") continue;
+    out.push({
+      key: `o:${iaId}`,
+      title: d.title || iaId,
+      subtitle: (d.author_name || []).slice(0, 1).join("") || "Open Library",
+      source: "Open Library",
+      url: null, // resolved to an archive.org file below
+      magnet: null,
+      sizeText: d.ebook_access === "borrowable" ? "borrowable scan" : null,
+      ia: iaId,
+    });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
 function enc(s) {
   return encodeURIComponent(s);
 }
 
-// All three sources; each fails soft (its own section just stays empty).
+// Resolve an archive.org identifier to a downloadable file hit (or null).
+async function iaHit(fetchJsonImpl, id, title, source) {
+  const meta = await fetchJsonImpl(`https://archive.org/metadata/${enc(id)}`, { timeoutMs: 12000 });
+  const pick = pickIaFile(meta);
+  if (!pick) return null;
+  return {
+    key: source === "Internet Archive" ? `a:${id}` : `o:${id}`,
+    title: title || id,
+    subtitle: source === "Internet Archive" ? `archive.org/${id}` : `via archive.org/${id}`,
+    source,
+    url: `https://archive.org/download/${enc(id)}/${encodeURIComponent(pick.name)}`,
+    magnet: null,
+    sizeText: pick.size ? formatBytes(pick.size) : null,
+  };
+}
+
+// All sources; each fails soft (its own section just stays empty).
 export async function searchEbooks(query, { fetchJsonImpl = fetchJson } = {}) {
-  const q = String(query || "").trim();
-  if (!q) return { gutenberg: [], internetArchive: [], pirateBay: [] };
-  const [gx, iaDocs, pb] = await Promise.all([
+  const empty = { gutenberg: [], internetArchive: [], openLibrary: [], pirateBay: [] };
+  const q = sanitizeQuery(query);
+  if (!q) return empty;
+
+  const [gx, pb, olDocs] = await Promise.all([
     fetchJsonImpl(`https://gutendex.com/books?search=${enc(q)}`, { timeoutMs: 15000 }).catch(() => null),
+    fetchJsonImpl(`https://apibay.org/q.php?q=${enc(q)}&cat=102`, { timeoutMs: 15000 }).catch(() => null),
     fetchJsonImpl(
-      `https://archive.org/advancedsearch.php?q=${enc(`title:(~"${q}") AND mediatype:(texts)`)}&fl%5B%5D=identifier&fl%5B%5D=title&rows=10&page=1&output=json`,
+      `https://openlibrary.org/search.json?q=${enc(q)}&limit=8&fields=title,author_name,ebook_access,ia`,
       { timeoutMs: 15000 },
     ).catch(() => null),
-    fetchJsonImpl(`https://apibay.org/q.php?q=${enc(q)}&cat=102`, { timeoutMs: 15000 }).catch(() => null),
   ]);
 
-  const ia = [];
-  for (const d of parseIaSearch(iaDocs)) {
-    // One metadata request per candidate to confirm a real downloadable file
-    // (lending-only items have no file and drop out). Sequential to stay polite.
+  // Internet Archive: exact phrase first; fall back to loose words when the
+  // phrase finds nothing (and never send the invalid ~ form).
+  let iaDocs = [];
+  for (const qv of iaQueryVariants(q)) {
     try {
-      const meta = await fetchJsonImpl(`https://archive.org/metadata/${enc(d.id)}`, { timeoutMs: 12000 });
-      const pick = pickIaFile(meta);
-      if (!pick) continue;
-      ia.push({
-        key: `a:${d.id}`,
-        title: d.title,
-        subtitle: `archive.org/${d.id}`,
-        source: "Internet Archive",
-        url: `https://archive.org/download/${enc(d.id)}/${encodeURIComponent(pick.name)}`,
-        magnet: null,
-        sizeText: pick.size ? formatBytes(pick.size) : null,
-      });
+      const json = await fetchJsonImpl(
+        `https://archive.org/advancedsearch.php?q=${enc(qv)}&fl%5B%5D=identifier&fl%5B%5D=title&rows=10&page=1&output=json`,
+        { timeoutMs: 15000 },
+      );
+      iaDocs = parseIaSearch(json);
+      if (iaDocs.length) break;
+    } catch {
+      // variant failed; try the next
+    }
+  }
+
+  // One metadata request per candidate to confirm a real downloadable file
+  // (lending-only items have no file and drop out). Sequential to stay polite.
+  const ia = [];
+  for (const d of iaDocs) {
+    try {
+      const hit = await iaHit(fetchJsonImpl, d.id, d.title, "Internet Archive");
+      if (hit) ia.push(hit);
     } catch {
       // metadata failed — skip this candidate
     }
     if (ia.length >= 6) break;
   }
 
+  // Open Library: author-tuned matches; files live on archive.org, so reuse
+  // the same resolution and drop anything the IA section already shows.
+  const seenIa = new Set(ia.map((h) => h.key.slice(2)));
+  const openLibrary = [];
+  for (const d of parseOpenLibrary(olDocs, { skipIdentifiers: seenIa })) {
+    try {
+      const hit = await iaHit(fetchJsonImpl, d.ia, d.title, "Open Library");
+      if (hit) openLibrary.push(hit);
+    } catch {
+      // metadata failed — skip
+    }
+    if (openLibrary.length >= 4) break;
+  }
+
   let gutenberg = [];
   try { gutenberg = parseGutendex(gx); } catch { gutenberg = []; }
   let pirateBay = [];
   try { pirateBay = parseApibayEbooks(pb); } catch { pirateBay = []; }
-  return { gutenberg, internetArchive: ia, pirateBay };
+  return { gutenberg, internetArchive: ia, openLibrary, pirateBay };
 }
 
 // MARK: storage

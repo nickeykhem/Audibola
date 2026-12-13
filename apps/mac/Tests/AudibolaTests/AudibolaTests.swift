@@ -123,4 +123,23 @@ final class AudibolaTests: XCTestCase {
     // Same as JS: other URL shapes (review/list) are NOT parsed.
     XCTAssertNil(Goodreads.parseUserId("https://www.goodreads.com/review/list/41427358?shelf=read-now"))
   }
+
+  // MARK: EBook.swift — search query hygiene (mirrors src/ebooks.js tests)
+
+  func testSanitizeQueryCutsLibraryNoise() {
+    XCTAssertEqual(EbookSearch.sanitizeQuery("Kill Me If You Can Book 1 - Cody Bray"), "Kill Me If You Can")
+    XCTAssertEqual(EbookSearch.sanitizeQuery("Dune Book 1 - Frank Herbert"), "Dune")
+    XCTAssertEqual(EbookSearch.sanitizeQuery("Dune (1965) - Frank Herbert"), "Dune")
+    XCTAssertEqual(EbookSearch.sanitizeQuery("Nineteen Eighty-Four - George Orwell 1949"), "Nineteen Eighty-Four")
+  }
+  func testSanitizeQueryNeverEmptiesATitle() {
+    XCTAssertEqual(EbookSearch.sanitizeQuery("1984 - George Orwell"), "1984")
+    XCTAssertEqual(EbookSearch.sanitizeQuery(""), "")
+  }
+  func testIaQueryVariantsNoTilde() {
+    let v = EbookSearch.iaQueryVariants("Dune")
+    XCTAssertEqual(v.first, "title:(\"Dune\") AND mediatype:(texts)")
+    XCTAssertEqual(v.count, 2)
+    XCTAssertFalse(v.joined().contains("~")) // ~ 400s on archive.org
+  }
 }

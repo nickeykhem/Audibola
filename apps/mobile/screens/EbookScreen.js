@@ -10,6 +10,7 @@ import {
   readEbookPages,
   searchEbooks,
   downloadEbook,
+  sanitizeQuery,
   pageForPosition,
   positionForPage,
 } from "../src/ebooks";
@@ -18,7 +19,7 @@ import {
 // audio (both directions). No ebook yet → this screen becomes the search for
 // one (Project Gutenberg, Internet Archive, Pirate Bay via TorBox).
 const MANUAL_HOLD_MS = 2500;
-const SOURCE_LABELS = { gutenberg: "Project Gutenberg", internetArchive: "Internet Archive", pirateBay: "The Pirate Bay" };
+const SOURCE_LABELS = { gutenberg: "Project Gutenberg", internetArchive: "Internet Archive", openLibrary: "Open Library", pirateBay: "The Pirate Bay" };
 
 export default function EbookScreen({ nav, params = {} }) {
   const topPad = useScreenPad();
@@ -79,7 +80,7 @@ export default function EbookScreen({ nav, params = {} }) {
   }
 
   async function runSearch(q) {
-    const text = String(q || "").trim() || title;
+    const text = String(q || "").trim() || sanitizeQuery(title);
     if (!text) return;
     setSearching(true);
     setError("");
@@ -199,7 +200,7 @@ export default function EbookScreen({ nav, params = {} }) {
       </View>
       <ScrollView style={styles.results}>
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
-        {!results && !error ? <Text style={styles.empty}>Gutendex · Internet Archive · The Pirate Bay — search to see sources.</Text> : null}
+        {!results && !error ? <Text style={styles.empty}>Project Gutenberg · Internet Archive · Open Library · The Pirate Bay — search to see sources.</Text> : null}
         {sections.map(([source, rows]) => (
           <View key={source}>
             <Text style={styles.sectionHead}>{SOURCE_LABELS[source] || source}</Text>

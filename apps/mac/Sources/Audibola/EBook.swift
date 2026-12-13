@@ -27,13 +27,72 @@ struct EbookHit: Identifiable, Hashable {
 }
 
 enum EbookSearch {
-  /// All three sources in parallel; grouped in the UI in this priority order.
+  /// Library titles arrive as "Kill Me If You Can Book 1 - Cody Bray" (ABB
+  /// format); every source wants just the book title. Never empties a title.
+  static func sanitizeQuery(_ raw: String) -> String {
+    // Cut the author suffix first ("Title - Author - Series" → "Title").
+    var s = raw.components(separatedBy: " - ").first ?? raw
+
+    // Drop bracketed segments "(1965)", "[1984]".
+    for (open, close) in [("(", ")"), ("[", "]")] {
+      while let o = s.range(of: open) {
+        guard let c = s.range(of: close, range: o.upperBound..<s.endIndex) else { break }
+        s.replaceSubrange(o.lowerBound..<c.upperBound, with: " ")
+      }
+    }
+    // Token pass: drop book/part markers and library qualifiers.
+    let markers: Set<String> = ["book", "part", "vol", "volume", "cd"]
+    let qualifiers: Set<String> = ["novel", "novella", "memoir", "autobiography", "biography", "audiobook"]
+    var tokens = s.split(whereSeparator: { $0 == "\n" || $0 == " " || $0 == "\t" || $0 == "\u{201C}" || $0 == "\u{201D}" || $0 == "\"" || $0 == "'" || $0 == "’" })
+      .map(String.init)
+    var kept: [String] = []
+    var lastWasMarker = false
+    for (i, tok) in tokens.enumerated() {
+      let lower = tok.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".,:;!?"))
+      if lower.isEmpty { continue }
+      if markers.contains(lower) { lastWasMarker = true; continue }
+      let isNumber = !tok.isEmpty && tok.allSatisfy { $0.isNumber || "ivxIVX".contains($0) }
+      if isNumber && lastWasMarker { lastWasMarker = false; continue } // "Book 1" → both go
+      lastWasMarker = false
+      if qualifiers.contains(lower) && (i == tokens.count - 1 || i == tokens.count - 2) { continue }
+      kept.append(tok)
+    }
+    // Trailing four-digit year (keep "1984" when it IS the title).
+    if kept.count > 1, let last = kept.last, last.count == 4, last.allSatisfy({ $0.isNumber }),
+       (1500...2099).contains(Int(last) ?? 0) {
+      kept.removeLast()
+    }
+    // Leading article only for longer titles ("The Road" → "Road" is fine;
+    // "1984" and "It" stay whole).
+    if kept.count >= 2, let first = kept.first, ["a", "the", "an"].contains(first.lowercased()) {
+      kept.removeFirst()
+    }
+    let joined = kept.joined(separator: " ").replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespaces)
+    return joined.isEmpty ? raw.trimmingCharacters(in: .whitespaces) : joined
+  }
+
+  /// IA search variants, best first: exact phrase, then loose words.
+  /// (The ~ fuzzy operator is NOT valid here — it errors with
+  /// "a reserved character appears at an unexpected position".)
+  static func iaQueryVariants(_ title: String) -> [String] {
+    let t = title.trimmingCharacters(in: .whitespaces)
+    guard !t.isEmpty else { return [] }
+    return ["title:(\"\(t)\") AND mediatype:(texts)", "title:(\(t)) AND mediatype:(texts)"]
+  }
+
+  /// All sources in parallel; grouped in the UI in this priority order.
   static func search(_ query: String) async -> [(source: String, hits: [EbookHit])] {
-    async let g = gutenberg(query)
-    async let a = internetArchive(query)
-    async let p = pirateBay(query)
+    let q = sanitizeQuery(query)
+    guard !q.isEmpty else {
+      return [("Project Gutenberg", []), ("Internet Archive", []), ("Open Library", []), ("The Pirate Bay", [])]
+    }
+    async let g = gutenberg(q)
+    async let p = pirateBay(q)
+    let ia = (try? await internetArchive(q)) ?? []
+    let ol = await openLibrary(q, skipIdentifiers: Set(ia.map(\.key)))
     return [("Project Gutenberg", (try? await g) ?? []),
-            ("Internet Archive", (try? await a) ?? []),
+            ("Internet Archive", ia),
+            ("Open Library", ol),
             ("The Pirate Bay", (try? await p) ?? [])]
   }
 
@@ -67,20 +126,50 @@ enum EbookSearch {
   }
 
   /// Internet Archive texts with a real downloadable .epub/.txt file
-  /// (lending-only items lack a file and drop out).
+  /// (lending-only items lack a file and drop out). Exact-phrase search
+  /// first; loose words as fallback when the phrase finds nothing.
   static func internetArchive(_ query: String) async throws -> [EbookHit] {
-    let q = "title:(~\"\(query)\") AND mediatype:(texts)"
-    let url = "https://archive.org/advancedsearch.php?q=\(enc(q))"
-      + "&fl%5B%5D=identifier&fl%5B%5D=title&rows=10&page=1&output=json"
-    let json = try await fetchJSON(url)
-    let docs = ((asDict(json["response"])?["docs"]).flatMap(asArray)) ?? []
+    var candidates: [(id: String, title: String)] = []
+    for variant in iaQueryVariants(query) {
+      let url = "https://archive.org/advancedsearch.php?q=\(enc(variant))"
+        + "&fl%5B%5D=identifier&fl%5B%5D=title&rows=10&page=1&output=json"
+      let json = try? await fetchJSON(url)
+      let docs = ((asDict(json?["response"])?["docs"]).flatMap(asArray)) ?? []
+      for case let d as JSONDict in docs {
+        if let identifier = asStr(d["identifier"]) {
+          candidates.append((identifier, asStr(d["title"]) ?? identifier))
+        }
+      }
+      if !candidates.isEmpty { break }
+    }
+    return await resolveArchiveFiles(candidates, source: "Internet Archive")
+  }
+
+  /// Open Library: author-aware matching; the actual files live on
+  /// archive.org, so rows resolve through the same metadata step. Only
+  /// books with an archive.org id and a real ebook can be shown.
+  static func openLibrary(_ query: String, skipIdentifiers: Set<String> = []) async -> [EbookHit] {
+    let url = "https://openlibrary.org/search.json?q=\(enc(query))"
+      + "&limit=8&fields=title,author_name,ebook_access,ia"
+    guard let json = try? await fetchJSON(url),
+          let docs = (json["docs"]).flatMap(asArray) else { return [] }
     var candidates: [(id: String, title: String)] = []
     for case let d as JSONDict in docs {
-      if let identifier = asStr(d["identifier"]) {
-        candidates.append((identifier, asStr(d["title"]) ?? identifier))
-      }
+      // OL's `ia` is sometimes a single id, sometimes a list of them.
+      let iaRaw = d["ia"]
+      guard let ia = asStr(iaRaw) ?? (asArray(iaRaw)?.first).flatMap({ asStr($0) }),
+            !skipIdentifiers.contains(ia) else { continue }
+      let access = asStr(d["ebook_access"]) ?? ""
+      if access == "no_ebook" || access == "unavailable" { continue }
+      candidates.append((ia, asStr(d["title"]) ?? ia))
+      if candidates.count >= 6 { break }
     }
-    // Resolve file lists in parallel (metadata API); keep items with an epub/txt.
+    return await resolveArchiveFiles(candidates, source: "Open Library")
+  }
+
+  /// Resolve archive.org identifiers against the metadata file lists
+  /// (parallel); keep items that really have an epub/txt to download.
+  static func resolveArchiveFiles(_ candidates: [(id: String, title: String)], source: String) async -> [EbookHit] {
     var resolved: [Int: EbookHit] = [:]
     await withTaskGroup(of: (Int, EbookHit?).self) { group in
       for (i, c) in candidates.enumerated() {
@@ -101,8 +190,9 @@ enum EbookSearch {
           let dl = "https://archive.org/download/\(c.id)/" +
             (chosen.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chosen)
           let sizeText = (epubSize ?? 0) > 0 ? TorBox.formatBytes(epubSize!) : nil
-          return (i, EbookHit(key: c.id, title: c.title, subtitle: "archive.org/\(c.id)",
-                              source: "Internet Archive", downloadURL: dl, magnet: nil, sizeText: sizeText))
+          let subtitle = source == "Internet Archive" ? "archive.org/\(c.id)" : "via archive.org/\(c.id)"
+          return (i, EbookHit(key: c.id, title: c.title, subtitle: subtitle,
+                              source: source, downloadURL: dl, magnet: nil, sizeText: sizeText))
         }
       }
       for await (i, hit) in group { if let hit { resolved[i] = hit } }

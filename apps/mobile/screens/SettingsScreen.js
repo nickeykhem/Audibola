@@ -237,8 +237,17 @@ export default function SettingsScreen({ nav }) {
         return;
       }
       const contentUri = await FileSystem.getContentUriAsync(dl.uri);
-      Alert.alert("Downloaded", `Install Audibola ${info.latestVersion}? The app will restart.`, [
+      // Android gates installs per LAUNCHING app ("Install unknown apps" for
+      // Audibola itself — separate from the browser's allowance). If it isn't
+      // granted the installer opens and silently fails, so offer the exact
+      // settings toggle right from here.
+      const openInstallPermission = () =>
+        IntentLauncher.startActivityAsync("android.settings.MANAGE_UNKNOWN_APP_SOURCES", {
+          data: "package:com.bustaudio.app",
+        }).catch(() => setStatus("Android wouldn't open that setting."));
+      Alert.alert("Downloaded", `Install Audibola ${info.latestVersion}? The app will restart. If Android blocks the install, allow installs for Audibola once and retry.`, [
         { text: "Cancel", style: "cancel" },
+        { text: "Allow installs", onPress: openInstallPermission },
         {
           text: "Install",
           onPress: () =>
