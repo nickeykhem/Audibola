@@ -350,6 +350,9 @@ export default function PlayerScreen({ nav }) {
           <TouchableOpacity style={[styles.chip, bmFlash && styles.chipActive]} onPress={dropBookmark}>
             <Text style={styles.chipTxt}>{bmFlash ? "Bookmarked ✓" : "+ Bookmark"}</Text>
           </TouchableOpacity>
+          <TouchableOpacity style={styles.chip} onPress={() => nav.navigate("ebook", { book })} accessibilityRole="button" accessibilityLabel="Read along in the ebook">
+            <Text style={styles.chipTxt}>Read</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={[styles.chip, sleep.mode !== "off" && styles.chipActive]} onPress={() => setSheet("sleep")}>
             <Text style={styles.chipTxt}>{sleepLabel()}</Text>
           </TouchableOpacity>

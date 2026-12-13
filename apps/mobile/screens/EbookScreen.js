@@ -1,0 +1,282 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { View, Text, TouchableOpacity, ScrollView, StyleSheet, TextInput, ActivityIndicator } from "react-native";
+import { useProgress } from "@rntp/player";
+import { theme } from "../src/theme";
+import { useActiveMediaItem, seekTo, checkpointPlayback } from "../src/player";
+import { useScreenPad } from "../src/layout";
+import { ChevronIcon } from "../src/icons";
+import {
+  getEbookFile,
+  readEbookPages,
+  searchEbooks,
+  downloadEbook,
+  pageForPosition,
+  positionForPage,
+} from "../src/ebooks";
+
+// "Read along" (4.9.0): the current audiobook's ebook, page-synced to the
+// audio (both directions). No ebook yet → this screen becomes the search for
+// one (Project Gutenberg, Internet Archive, Pirate Bay via TorBox).
+const MANUAL_HOLD_MS = 2500;
+const SOURCE_LABELS = { gutenberg: "Project Gutenberg", internetArchive: "Internet Archive", pirateBay: "The Pirate Bay" };
+
+export default function EbookScreen({ nav, params = {} }) {
+  const topPad = useScreenPad();
+  const active = useActiveMediaItem();
+  const book = params.book || null;
+  const bookId = (book && book.id) || (active && active.id) || null;
+  const title = (book && book.title) || (active && active.title) || "";
+  const progress = useProgress();
+
+  const [state, setState] = useState("loading"); // loading | reader | none | pdf
+  const [pages, setPages] = useState([]);
+  const [page, setPage] = useState(0);
+  const [fontSize, setFontSize] = useState(17);
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [results, setResults] = useState(null);
+  const [getting, setGetting] = useState(null); // key -> status text
+  const [error, setError] = useState("");
+  const holdUntil = useRef(0);
+
+  const loadReader = useCallback(async () => {
+    if (!bookId) { setState("none"); return; }
+    const parsed = await readEbookPages(bookId).catch(() => null);
+    if (parsed && parsed.length) {
+      setPages(parsed);
+      setState("reader");
+      const p0 = progress.duration > 0 ? pageForPosition(progress.position, progress.duration, parsed.length) : 0;
+      setPage(p0);
+      return;
+    }
+    const file = await getEbookFile(bookId).catch(() => null);
+    setState(file ? "pdf" : "none");
+  }, [bookId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { loadReader(); }, [loadReader]);
+
+  // Follow the audio while it plays (unless the reader just turned a page).
+  useEffect(() => {
+    if (state !== "reader" || !progress.isPlaying || !(progress.duration > 0)) return;
+    if (Date.now() < holdUntil.current) return;
+    const p = pageForPosition(progress.position, progress.duration, pages.length);
+    setPage((prev) => (prev === p ? prev : p));
+  }, [progress.position, progress.isPlaying, state, pages.length]);
+
+  async function turnTo(next) {
+    if (next < 0 || next >= pages.length) return;
+    holdUntil.current = Date.now() + MANUAL_HOLD_MS;
+    setPage(next);
+    if (progress.duration > 0) {
+      const pos = positionForPage(next, pages.length, progress.duration);
+      try {
+        await seekTo(pos);
+        await checkpointPlayback("ebook-sync");
+      } catch {
+        // player not loaded — page still turns for reading
+      }
+    }
+  }
+
+  async function runSearch(q) {
+    const text = String(q || "").trim() || title;
+    if (!text) return;
+    setSearching(true);
+    setError("");
+    try {
+      const res = await searchEbooks(text);
+      setResults(res);
+      if (!res.gutenberg.length && !res.internetArchive.length && !res.pirateBay.length) {
+        setError("No ebook found there either. Try a shorter title.");
+      }
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  async function get(hit) {
+    setGetting((g) => ({ ...g, [hit.key]: "Queuing…" }));
+    try {
+      await downloadEbook(hit, bookId, {
+        onProgress: ({ phase, frac }) =>
+          setGetting((g) => ({ ...g, [hit.key]: phase === "torbox" ? "On TorBox…" : phase === "done" ? "Done" : "Downloading…" })),
+      });
+      setGetting((g) => {
+        const next = { ...g };
+        delete next[hit.key];
+        return next;
+      });
+      await loadReader();
+    } catch (e) {
+      setGetting((g) => ({ ...g, [hit.key]: (e && e.message) || "Failed" }));
+    }
+  }
+
+  if (!bookId) {
+    return (
+      <View style={[styles.wrap, { paddingTop: topPad }]}>
+        <BackRow nav={nav} />
+        <Text style={styles.emptyBig}>Play a book first, then read along.</Text>
+      </View>
+    );
+  }
+
+  if (state === "loading") {
+    return (
+      <View style={[styles.wrap, { paddingTop: topPad }]}>
+        <BackRow nav={nav} />
+        <View style={styles.center}><ActivityIndicator color={theme.accent} /></View>
+      </View>
+    );
+  }
+
+  if (state === "reader") {
+    return (
+      <View style={[styles.wrap, { paddingTop: topPad }]}>
+        <View style={styles.headRow}>
+          <TouchableOpacity onPress={nav.goBack} style={styles.backRow}>
+            <ChevronIcon dir="left" size={18} color={theme.accent} />
+            <Text style={styles.back}>Player</Text>
+          </TouchableOpacity>
+          <Text style={styles.brand} numberOfLines={1}>{title}</Text>
+          <View style={styles.headSide}>
+            <TouchableOpacity onPress={() => setFontSize((s) => Math.max(14, s - 1))} style={styles.smallBtn}><Text style={styles.smallBtnText}>A−</Text></TouchableOpacity>
+            <TouchableOpacity onPress={() => setFontSize((s) => Math.min(24, s + 1))} style={styles.smallBtn}><Text style={styles.smallBtnText}>A+</Text></TouchableOpacity>
+          </View>
+        </View>
+
+        <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageBody}>
+          <Text style={[styles.pageText, { fontSize, lineHeight: fontSize * 1.55 }]} selectable>{pages[page]}</Text>
+        </ScrollView>
+
+        <View style={styles.controls}>
+          <View style={styles.pageRow}>
+            <TouchableOpacity style={styles.pageBtn} disabled={page === 0} onPress={() => turnTo(page - 1)}>
+              <Text style={[styles.pageBtnText, page === 0 && styles.dim]}>‹ Prev</Text>
+            </TouchableOpacity>
+            <Text style={styles.pageLabel}>{page + 1} / {pages.length}</Text>
+            <TouchableOpacity style={styles.pageBtn} disabled={page >= pages.length - 1} onPress={() => turnTo(page + 1)}>
+              <Text style={[styles.pageBtnText, page >= pages.length - 1 && styles.dim]}>Next ›</Text>
+            </TouchableOpacity>
+          </View>
+          <TouchableOpacity
+            style={styles.findLink}
+            onPress={() => { setState("none"); setResults(null); runSearch(""); }}
+          >
+            <Text style={styles.findLinkText}>Find another edition…</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
+
+  // "none" | "pdf" — the find-an-ebook screen.
+  const sections = results
+    ? Object.entries(results).filter(([, rows]) => rows.length)
+    : [];
+  return (
+    <View style={[styles.wrap, { paddingTop: topPad }]}>
+      <BackRow nav={nav} />
+      <Text style={styles.brand}>Find eBook</Text>
+      {state === "pdf" ? (
+        <Text style={styles.empty}>The PDF for this book is downloaded — in-app PDF reading is coming soon. Grab an epub or txt below to read along now.</Text>
+      ) : (
+        <Text style={styles.empty}>No ebook for “{title}” yet — it syncs to the audio once you add one.</Text>
+      )}
+      <View style={styles.searchRow}>
+        <TextInput
+          style={styles.input}
+          value={query}
+          onChangeText={setQuery}
+          placeholder={title}
+          placeholderTextColor={theme.dim}
+          onSubmitEditing={() => runSearch(query)}
+          returnKeyType="search"
+        />
+        <TouchableOpacity style={styles.searchBtn} onPress={() => runSearch(query)}>
+          <Text style={styles.searchBtnText}>{searching ? "…" : "Search"}</Text>
+        </TouchableOpacity>
+      </View>
+      <ScrollView style={styles.results}>
+        {error ? <Text style={styles.errorText}>{error}</Text> : null}
+        {!results && !error ? <Text style={styles.empty}>Gutendex · Internet Archive · The Pirate Bay — search to see sources.</Text> : null}
+        {sections.map(([source, rows]) => (
+          <View key={source}>
+            <Text style={styles.sectionHead}>{SOURCE_LABELS[source] || source}</Text>
+            {rows.map((hit) => (
+              <View key={hit.key} style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.rowTitle} numberOfLines={2}>{hit.title}</Text>
+                  <Text style={styles.rowSub}>
+                    {[hit.subtitle, hit.sizeText].filter(Boolean).join(" · ")}
+                  </Text>
+                </View>
+                <TouchableOpacity style={styles.getAction} onPress={() => get(hit)} disabled={!!getting?.[hit.key]}>
+                  {getting?.[hit.key] === "Done" || !getting?.[hit.key] ? (
+                    <Text style={styles.getActionText}>{getting?.[hit.key] === "Done" ? "✓" : "Get"}</Text>
+                  ) : (
+                    <Text style={styles.getActionWait}>{getting[hit.key]}</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        ))}
+        <View style={{ height: 40 }} />
+      </ScrollView>
+    </View>
+  );
+}
+
+function BackRow({ nav }) {
+  return (
+    <TouchableOpacity onPress={nav.goBack} style={styles.backRow}>
+      <ChevronIcon dir="left" size={18} color={theme.accent} />
+      <Text style={styles.back}>Back</Text>
+    </TouchableOpacity>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { flex: 1, backgroundColor: theme.bg, paddingHorizontal: 16 },
+  center: { flex: 1, alignItems: "center", justifyContent: "center" },
+  backRow: { flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 6 },
+  back: { color: theme.accent, fontSize: 15, fontWeight: "600" },
+  headRow: { flexDirection: "row", alignItems: "center", marginBottom: 4 },
+  headSide: { marginLeft: "auto", flexDirection: "row", gap: 6 },
+  brand: { color: theme.text, fontSize: 17, fontWeight: "700", flexShrink: 1, marginRight: 8 },
+  smallBtn: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: theme.card },
+  smallBtnText: { color: theme.text, fontSize: 12, fontWeight: "700" },
+  pageScroll: { flex: 1 },
+  pageBody: { paddingVertical: 12 },
+  pageText: { color: theme.text },
+  controls: { borderTopWidth: 1, borderTopColor: theme.border, paddingTop: 10, paddingBottom: 16 },
+  pageRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  pageBtn: { paddingHorizontal: 18, paddingVertical: 8, borderRadius: 10, backgroundColor: theme.card },
+  pageBtnText: { color: theme.text, fontSize: 15, fontWeight: "600" },
+  dim: { opacity: 0.35 },
+  pageLabel: { color: theme.dim, fontSize: 13, fontWeight: "600" },
+  findLink: { alignSelf: "center", marginTop: 10 },
+  findLinkText: { color: theme.accent, fontSize: 13, fontWeight: "600" },
+  empty: { color: theme.dim, fontSize: 14, marginBottom: 10 },
+  emptyBig: { color: theme.dim, fontSize: 16, marginTop: 20, textAlign: "center" },
+  searchRow: { flexDirection: "row", gap: 8, marginBottom: 10 },
+  input: {
+    flex: 1, backgroundColor: theme.card, color: theme.text, borderRadius: 10,
+    paddingHorizontal: 12, paddingVertical: 9, fontSize: 15,
+  },
+  searchBtn: { backgroundColor: theme.accent, borderRadius: 10, paddingHorizontal: 16, justifyContent: "center" },
+  searchBtnText: { color: "#fff", fontSize: 14, fontWeight: "700" },
+  results: { flex: 1 },
+  errorText: { color: "#ff6b6b", fontSize: 13, marginBottom: 8 },
+  sectionHead: { color: theme.dim, fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.6, marginTop: 12, marginBottom: 6 },
+  row: {
+    flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: theme.card,
+    borderRadius: 12, padding: 12, marginBottom: 8,
+  },
+  rowTitle: { color: theme.text, fontSize: 14, fontWeight: "600" },
+  rowSub: { color: theme.dim, fontSize: 12, marginTop: 2 },
+  getAction: { backgroundColor: theme.accent, borderRadius: 9, paddingHorizontal: 14, paddingVertical: 8, minWidth: 54, alignItems: "center" },
+  getActionText: { color: "#fff", fontSize: 13, fontWeight: "800" },
+  getActionWait: { color: "#fff", fontSize: 11, fontWeight: "700" },
+});

@@ -41,6 +41,7 @@ import AccountScreen from "./screens/AccountScreen";
 import SettingsScreen from "./screens/SettingsScreen";
 import StatsScreen from "./screens/StatsScreen";
 import BookmarksScreen from "./screens/BookmarksScreen";
+import EbookScreen from "./screens/EbookScreen";
 import CarScreen from "./screens/CarScreen";
 
 const SCREENS = {
@@ -53,6 +54,7 @@ const SCREENS = {
   account: AccountScreen,
   stats: StatsScreen,
   bookmarks: BookmarksScreen,
+  ebook: EbookScreen,
   car: CarScreen,
 };
 // Screens that are themselves the player: no mini player on top of them.

@@ -585,9 +585,9 @@ test("the stats list the books you've listened to most", async () => {
 test("settings: what's new can be opened again", async () => {
   await render(<SettingsScreen nav={nav} />);
   await fireEvent.press(await screen.findByText("What's new"));
-  expect(await screen.findByText("Car mode")).toBeTruthy();
+  expect(await screen.findByText("Read along")).toBeTruthy();
   await fireEvent.press(screen.getByText("Got it"));
-  await waitFor(() => expect(screen.queryByText("Car mode")).toBeNull());
+  await waitFor(() => expect(screen.queryByText("Read along")).toBeNull());
 });
 
 test("the end of a book asks for a rating and suggests what's next", async () => {

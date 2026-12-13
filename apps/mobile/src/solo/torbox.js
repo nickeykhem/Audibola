@@ -196,6 +196,33 @@ async function requestDownloadLink(apiKey, torrentId, fileId) {
   return json.data;
 }
 
+// "Find eBook" Pirate-Bay path: ensure the torrent is on TorBox, then return
+// a download link for its LARGEST ebook-shaped file ({filename,url,size}).
+// Mirrors the Mac port's TorBox.ebookDownload.
+export async function ebookFile(apiKey, magnet) {
+  const EBOOK_EXT = ["epub", "mobi", "azw3", "lit", "pdb", "fb2", "pdf", "txt"];
+  const hash = infohashFromMagnet(magnet);
+  let torrent = hash ? pickByHash(await getMyList(apiKey), hash) : null;
+  if (!torrent) {
+    const added = await createTorrent(apiKey, magnet, { addOnlyIfCached: false });
+    if (added && added.torrent_id) torrent = await getMyList(apiKey, { id: added.torrent_id });
+    if (!torrent && hash) torrent = pickByHash(await getMyList(apiKey), hash);
+  }
+  if (!torrent) throw new Error("Queued on TorBox. Try again shortly.");
+  if (!filesReady(torrent)) throw new Error(waitingStatus(torrent));
+  const files = (torrent.files || []).filter((f) => {
+    const n = String(f.name || f.short_name || "").toLowerCase();
+    return EBOOK_EXT.includes(n.includes(".") ? n.slice(n.lastIndexOf(".") + 1) : "");
+  });
+  if (!files.length) throw new Error("No ebook file in this torrent.");
+  files.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0));
+  const top = files[0];
+  const raw = String(top.short_name || top.name || "book.epub");
+  const filename = raw.split("/").pop() || "book.epub";
+  const url = await requestDownloadLink(apiKey, String(torrent.id), String(top.id));
+  return { filename, url, size: Number(top.size) || 0 };
+}
+
 // High-level: ensure the book is on TorBox, then list playable files.
 // Returns { ready, status, files: [{filename,url,size}] } — the app contract.
 export async function resolveStreams(apiKey, item, { instantOnly = false, forceAdd = false, parseNameParts } = {}) {
