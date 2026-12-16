@@ -235,9 +235,16 @@ export default function EbookScreen({ nav, params = {} }) {
         <View style={styles.pageWrap}>
           <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageBody}>
             {chapters.length > 0 ? (
-              <TouchableOpacity style={styles.chapterLabel} onPress={() => setToc(true)}>
-                <Text style={styles.chapterLabelT} numberOfLines={1}>{chapterForPage(chapters, page) || "Chapters"} ▾</Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <TouchableOpacity style={styles.chapterLabel} onPress={() => setToc(true)}>
+                  <Text style={styles.chapterLabelT} numberOfLines={1}>{chapterForPage(chapters, page) || "Chapters"} ▾</Text>
+                </TouchableOpacity>
+                {wsAllowed ? (
+                  <Text style={styles.wsTag} numberOfLines={1}>
+                    {wsStatus.stage === "model" ? `word model ${wsStatus.pct || 0}%…` : wsStatus.stage === "transcribe" ? "listening…" : liveWord ? "words ✓" : "word sync"}
+                  </Text>
+                ) : null}
+              </View>
             ) : null}
             <Text style={[styles.pageText, { fontSize, lineHeight: fontSize * 1.55 }]} selectable>{renderPage(page)}</Text>
           </ScrollView>
