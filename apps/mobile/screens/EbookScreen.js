@@ -5,6 +5,8 @@ import * as DocumentPicker from "expo-document-picker";
 import { theme } from "../src/theme";
 import { seekTo, checkpointPlayback } from "../src/player";
 import { useScreenPad, useScreenBottomPad } from "../src/layout";
+import { useSettings } from "../src/settings";
+import { whisperAvailable, ensureSlice, onWordStatus, wordStatus, activeWord } from "../src/wordsync";
 import { ChevronIcon } from "../src/icons";
 import {
   getEbookFile,
@@ -51,6 +53,54 @@ export default function EbookScreen({ nav, params = {} }) {
   const holdUntil = useRef(0);
   const anchorsRef = useRef([]);
   const saveTimer = useRef(null);
+
+  // ---- word-level read-along (on-device whisper) ----------------------------
+  const settings = useSettings();
+  const [wsByPage, setWsByPage] = useState(null);
+  const [wsStatus, setWsStatus] = useState(wordStatus());
+  const wsBusy = useRef(false);
+  const wsRange = useRef(null);
+  useEffect(() => onWordStatus(setWsStatus), []);
+  const audioFile = active && typeof active.uri === "string" && active.uri.startsWith("file:") ? active.uri : null;
+  // v1: single-file books only — slice times are book-global, which equals the
+  // file clock when there is one file. Multi-part would need a per-part offset.
+  const wsAllowed =
+    settings.wordSync !== false && whisperAvailable() && state === "reader" && !!audioFile
+    && !(book && Array.isArray(book.files) && book.files.length > 1);
+  useEffect(() => {
+    if (!wsAllowed || !pages.length || wsBusy.current) return undefined;
+    if (wsRange.current && wsRange.current.first <= page && page <= wsRange.current.last) return undefined;
+    wsBusy.current = true;
+    let alive = true;
+    ensureSlice({ bookId, pages, pageIdx: page, anchors: anchorsRef.current, duration: progress.duration, filePath: audioFile })
+      .then((d) => {
+        if (!alive || !d) return;
+        wsRange.current = { first: d.first != null ? d.first : page, last: d.last != null ? d.last : page };
+        setWsByPage(d.byPage);
+      })
+      .catch(() => {})
+      .finally(() => { wsBusy.current = false; });
+    return () => { alive = false; };
+  }, [wsAllowed, page, pages.length, progress.duration, audioFile, bookId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const liveWord = wsByPage && wsByPage[page] && progress.duration > 0 ? activeWord(wsByPage[page], progress.position) : null;
+
+  function renderPage(pageIdx) {
+    const text = pages[pageIdx] || "";
+    const ms = wsByPage && wsAllowed ? wsByPage[pageIdx] : null;
+    if (!ms || !ms.length) return text;
+    const out = [];
+    let cur = 0;
+    const act = wsByPage[pageIdx] && progress.duration > 0 ? activeWord(wsByPage[pageIdx], progress.position) : null;
+    for (let i = 0; i < ms.length; i++) {
+      const m = ms[i];
+      if (m.start > cur) out.push(text.slice(cur, m.start));
+      const on = act && act.start === m.start;
+      out.push(<Text key={i} style={on ? styles.wsWord : undefined}>{text.slice(m.start, m.end)}</Text>);
+      cur = m.end;
+    }
+    if (cur < text.length) out.push(text.slice(cur));
+    return out;
+  }
 
   const loadReader = useCallback(async () => {
     if (!bookId) { setState("none"); return; }
@@ -189,7 +239,7 @@ export default function EbookScreen({ nav, params = {} }) {
                 <Text style={styles.chapterLabelT} numberOfLines={1}>{chapterForPage(chapters, page) || "Chapters"} ▾</Text>
               </TouchableOpacity>
             ) : null}
-            <Text style={[styles.pageText, { fontSize, lineHeight: fontSize * 1.55 }]} selectable>{pages[page]}</Text>
+            <Text style={[styles.pageText, { fontSize, lineHeight: fontSize * 1.55 }]} selectable>{renderPage(page)}</Text>
           </ScrollView>
           {/* E-reader edges: tap the left/right strip to turn pages. */}
           <TouchableOpacity style={styles.edgeLeft} onPress={() => turnTo(page - 1)} disabled={page === 0} />
@@ -384,6 +434,8 @@ const styles = StyleSheet.create({
   searchBtnText: { color: "#fff", fontSize: 14, fontWeight: "700" },
   results: { flex: 1 },
   pageWrap: { flex: 1 },
+  wsWord: { backgroundColor: theme.accent, color: "#fff" },
+  wsTag: { color: theme.dim, fontSize: 11, alignSelf: "center", flexShrink: 1 },
   edgeLeft: { position: "absolute", left: 0, top: 0, bottom: 0, width: 46 },
   edgeRight: { position: "absolute", right: 0, top: 0, bottom: 0, width: 46 },
   chapterLabel: { alignSelf: "flex-start", marginBottom: 8, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 10, backgroundColor: theme.card },

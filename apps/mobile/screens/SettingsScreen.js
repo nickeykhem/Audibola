@@ -407,6 +407,13 @@ export default function SettingsScreen({ nav }) {
           />
           <Divider />
           <SwitchRow
+            label="Word highlighting"
+            sub="While reading along, transcribe the audio on-device (whisper, one-time ~57 MB download) and light up the exact word being spoken"
+            value={settings.wordSync !== false}
+            onChange={(v) => setSetting("wordSync", v)}
+          />
+          <Divider />
+          <SwitchRow
             label="Shake for +5 minutes"
             sub="While a sleep timer is fading, shake the phone to snooze it five more minutes"
             value={settings.shakeSnooze !== false}

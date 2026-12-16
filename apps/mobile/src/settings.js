@@ -29,6 +29,7 @@ export const DEFAULTS = {
   libraryView: "list", // "list" | "grid" (covers, three across)
   notifyReady: true, // notify when a book you're waiting on is ready on TorBox
   notifyReleases: true, // notify when a new book in a series you're reading comes out
+  wordSync: true, // reader: live word highlighting from on-device whisper
   fellAsleep: true, // morning after a night session: offer to rewind to where it began
   autoNextBook: false, // when a book ends, start the next volume of the series
   paceEstimates: true, // player: "ends 23:40" / "done by Fri" time-to-finish hints
