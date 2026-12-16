@@ -47,9 +47,9 @@ function harness(options: { book?: PlaybackBook; smartRewind?: boolean; nativeTi
 describe("smart rewind", () => {
   test("rewinds by pause length", () => {
     expect(smartRewindSeconds(5_000)).toBe(0);
-    expect(smartRewindSeconds(30_000)).toBe(3);
-    expect(smartRewindSeconds(10 * 60_000)).toBe(10);
-    expect(smartRewindSeconds(8 * 3_600_000)).toBe(20);
+    expect(smartRewindSeconds(30_000)).toBe(5);
+    expect(smartRewindSeconds(10 * 60_000)).toBe(15);
+    expect(smartRewindSeconds(8 * 3_600_000)).toBe(30);
   });
 
   test("in-app play steps back before resuming", async () => {
@@ -58,8 +58,8 @@ describe("smart rewind", () => {
     await h.session.pause();
     h.advance(45 * 60_000);
     await h.session.play();
-    expect(h.player.seekTo).toHaveBeenCalledWith(580);
-    expect(h.position()).toBe(580);
+    expect(h.player.seekTo).toHaveBeenCalledWith(570);
+    expect(h.position()).toBe(570);
   });
 
   test("a resume handled natively (lock screen, headset) rewinds right after", async () => {
@@ -70,7 +70,7 @@ describe("smart rewind", () => {
     h.setPlaying(true);
     h.emit("playing", { playing: true });
     await h.settle();
-    expect(h.player.seekTo).toHaveBeenCalledWith(590);
+    expect(h.player.seekTo).toHaveBeenCalledWith(585);
     // The pause is consumed: later events don't rewind again.
     h.emit("playing", { playing: true });
     await h.settle();
@@ -227,14 +227,14 @@ describe("rewind after a sleep timer", () => {
     h.setPlaying(false);
     h.emit("sleep", {});
     await h.settle();
-    h.advance(20_000); // a smart rewind alone would be 3 s
+    h.advance(20_000); // a smart rewind alone would be 5 s
     await h.session.play();
     expect(h.player.seekTo).toHaveBeenCalledWith(540);
     // Only once: the next pause is an ordinary one.
     await h.session.pause();
     h.advance(20_000);
     await h.session.play();
-    expect(h.player.seekTo).toHaveBeenLastCalledWith(537);
+    expect(h.player.seekTo).toHaveBeenLastCalledWith(535);
   });
 
   test("not when you seek first, or with smart rewind off", async () => {

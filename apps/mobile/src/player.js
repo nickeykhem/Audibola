@@ -15,6 +15,8 @@ function legacySleep(sleep) {
 
 export async function setupPlayer() { await playbackSession.initialize(); return true; }
 export function getCurrentBook() { return playbackSession.getSnapshot().book; }
+export function getPlaybackSnapshot() { return playbackSession.getSnapshot(); }
+export function subscribePlayback(listener) { return playbackSession.subscribe(listener); }
 export async function loadBook(book, startTrack = 0, startPos = 0, options = {}) {
   if (book.downloaded) {
     book = await getVerifiedBook(book.id);

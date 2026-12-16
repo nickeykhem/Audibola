@@ -29,6 +29,11 @@ export const DEFAULTS = {
   libraryView: "list", // "list" | "grid" (covers, three across)
   notifyReady: true, // notify when a book you're waiting on is ready on TorBox
   notifyReleases: true, // notify when a new book in a series you're reading comes out
+  fellAsleep: true, // morning after a night session: offer to rewind to where it began
+  autoNextBook: false, // when a book ends, start the next volume of the series
+  paceEstimates: true, // player: "ends 23:40" / "done by Fri" time-to-finish hints
+  shakeSnooze: true, // shake the phone during a fading sleep timer for +5 minutes
+  smartSleep: true, // sleep sheet offers the next chapter end within 20-40 min
 };
 
 export const SPEED_OPTIONS = [0.8, 1, 1.1, 1.25, 1.5, 1.75, 2];

@@ -34,9 +34,9 @@ const initialSnapshot: PlaybackSnapshot = {
 // changes) cost nothing; returning after falling asleep re-hears the context.
 export function smartRewindSeconds(pausedForMs: number): number {
   if (!(pausedForMs >= 10_000)) return 0;
-  if (pausedForMs < 2 * 60_000) return 3;
-  if (pausedForMs < 30 * 60_000) return 10;
-  return 20;
+  if (pausedForMs < 2 * 60_000) return 5;
+  if (pausedForMs < 30 * 60_000) return 15;
+  return 30;
 }
 
 // After a sleep timer stops playback you were probably asleep before it

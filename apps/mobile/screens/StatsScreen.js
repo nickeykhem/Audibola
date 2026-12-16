@@ -3,6 +3,7 @@ import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from "react-nati
 import { theme } from "../src/theme";
 import { formatDuration } from "../src/format";
 import { useListening, summarize, dailySeries } from "../src/stats";
+import { useSessions, yearReview, weekdayHourHeat } from "../src/sessions";
 import { finishedBooks, getLibrary } from "../src/library";
 import { useSettings, setSetting, DAILY_GOAL_OPTIONS } from "../src/settings";
 import { CoverArt, starText } from "../src/ui";
@@ -12,6 +13,7 @@ import { useScreenPad } from "../src/layout";
 const CHART_DAYS = 14;
 const CHART_HEIGHT = 120;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const HEAT_DAYS = ["M", "T", "W", "T", "F", "S", "S"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const RECENT_FINISHED = 6;
 const TOP_BOOKS = 5;
@@ -25,9 +27,13 @@ export default function StatsScreen({ nav }) {
   const topPad = useScreenPad();
   const listening = useListening();
   const days = listening && listening.days;
+  const sessions = useSessions();
   const settings = useSettings();
   const [finished, setFinished] = useState([]);
   const [library, setLibrary] = useState({});
+  const review = yearReview({ sessions, books: library, year: new Date().getFullYear() });
+  const heat = weekdayHourHeat(sessions);
+  const heatMax = Math.max(1, ...heat.flat());
   useEffect(() => {
     let alive = true;
     finishedBooks().then((books) => { if (alive) setFinished(books); }).catch(() => {});
@@ -114,6 +120,30 @@ export default function StatsScreen({ nav }) {
           <Tile label="Streak" value={`${stats.streak} day${stats.streak === 1 ? "" : "s"}`} sub={`Best ${stats.best}`} />
           <Tile label="Books finished" value={String(finished.length)} sub={`${finishedThisYear} this year`} />
         </View>
+
+        {review.sessions > 0 ? (
+          <>
+            <Text style={styles.section}>{`${review.year} so far`}</Text>
+            <View style={styles.tiles}>
+              <Tile label="Hours" value={String(Math.round(review.hours * 10) / 10)} sub={review.prevHours >= 1 ? `${Math.abs(Math.round(((review.hours - review.prevHours) / review.prevHours) * 100))}% ${review.hours >= review.prevHours ? "vs" : "under"} ${review.year - 1}` : "first season measured"} />
+              <Tile label="Sessions" value={String(review.sessions)} sub={`${review.days} days · best streak ${review.bestStreak}`} />
+              <Tile label="Books started" value={String(review.booksStarted)} sub={`${review.booksFinished} finished`} />
+              <Tile label="Book of the year" value={review.topBookTitle ? (review.topBookTitle.length > 16 ? `${review.topBookTitle.slice(0, 15)}…` : review.topBookTitle) : "—"} sub="most hours" />
+            </View>
+            <Text style={styles.section}>When you listen</Text>
+            <View style={styles.heatCard}>
+              {heat.map((row, dow) => (
+                <View key={dow} style={styles.heatRow}>
+                  <Text style={styles.heatDay}>{HEAT_DAYS[dow]}</Text>
+                  {row.map((sec, band) => (
+                    <View key={band} style={[styles.heatCell, { backgroundColor: sec > 0 ? theme.accent : theme.border, opacity: sec > 0 ? 0.25 + 0.75 * (sec / heatMax) : 0.4 }]} />
+                  ))}
+                </View>
+              ))}
+              <Text style={styles.heatNote}>Mon–Sun · midnight → night (4-hour bands)</Text>
+            </View>
+          </>
+        ) : null}
 
         <Text style={styles.section}>Daily goal</Text>
         <View style={styles.chips}>
@@ -213,6 +243,11 @@ const styles = StyleSheet.create({
   chipTxt: { color: theme.sub, fontWeight: "600", fontSize: 13 },
   chipTxtActive: { color: "#fff" },
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: theme.border },
+  heatCard: { backgroundColor: theme.card, borderRadius: 14, borderWidth: 1, borderColor: theme.border, padding: 14, gap: 4 },
+  heatRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  heatDay: { color: theme.dim, fontSize: 11, width: 16 },
+  heatCell: { flex: 1, height: 18, borderRadius: 4 },
+  heatNote: { color: theme.dim, fontSize: 11, marginTop: 6 },
   rowTitle: { color: theme.text, fontWeight: "600" },
   rowMeta: { color: theme.dim, fontSize: 12, marginTop: 2 },
   rank: { color: theme.dim, fontWeight: "800", width: 16, textAlign: "center", fontVariant: ["tabular-nums"] },

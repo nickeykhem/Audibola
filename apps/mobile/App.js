@@ -11,7 +11,8 @@ import { theme } from "./src/theme";
 import { getPrefix } from "./src/config";
 import { isConfigured } from "./src/api";
 import ChallengeSolver from "./src/solo/ChallengeSolver";
-import { setupPlayer, checkpointPlayback, closeBook, pause, play, seekBy, usePlaybackSnapshot, refreshCarBrowse } from "./src/player";
+import { setupPlayer, checkpointPlayback, closeBook, pause, play, seekBy, usePlaybackSnapshot, refreshCarBrowse, getPlaybackSnapshot, subscribePlayback } from "./src/player";
+import { initSessions, observe, stopRecording } from "./src/sessions";
 import { subscribe as subscribeDownloads } from "./src/downloadStore";
 import { registerBackgroundCheck } from "./src/backgroundCheck";
 import { appVersion } from "./src/api";
@@ -74,6 +75,26 @@ function Application() {
   const [stack, setStack] = useState([{ name: "search" }]);
   const [otaReady, setOtaReady] = useState(false);
   const [nativeUpdate, setNativeUpdate] = useState(null); // { apkUrl, latestVersion }
+  const pendingUpdate = useRef(null); // held while listening; shown when it stops
+
+  // Session log (fell-asleep, history, year in review) follows playback globally.
+  useEffect(() => {
+    initSessions();
+    const unsub = subscribePlayback((snap) => observe(snap, Date.now(), "android"));
+    return () => { unsub(); stopRecording(); };
+  }, []);
+
+  // Release a deferred update banner the moment playback stops and no sleep
+  // timer is running.
+  useEffect(() => {
+    const unsub = subscribePlayback((snap) => {
+      if (pendingUpdate.current && snap.status !== "playing" && (!snap.sleep || snap.sleep.mode === "off")) {
+        setNativeUpdate(pendingUpdate.current);
+        pendingUpdate.current = null;
+      }
+    });
+    return () => unsub();
+  }, []);
   const [whatsNew, setWhatsNew] = useState(false);
   const stackRef = useRef(stack);
   useEffect(() => { stackRef.current = stack; }, [stack]);
@@ -154,7 +175,12 @@ function Application() {
       const info = await appVersion();
       const mine = (Constants.expoConfig && Constants.expoConfig.version) || "0.0.0";
       if (info && info.apkUrl && info.latestVersion && cmpVersion(mine, info.latestVersion) < 0) {
-        setNativeUpdate(info);
+        // Never interrupt listening or a running sleep timer with the update
+        // banner — it waits (in memory) for playback to stop.
+        const snap = getPlaybackSnapshot();
+        const busy = snap.status === "playing" || (snap.sleep && snap.sleep.mode !== "off");
+        if (busy) pendingUpdate.current = info;
+        else setNativeUpdate(info);
       }
     } catch (_) {
       /* offline / no update info — ignore */

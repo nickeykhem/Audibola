@@ -394,7 +394,7 @@ export default function SettingsScreen({ nav }) {
           <Divider />
           <SwitchRow
             label="Smart rewind"
-            sub="Step back a few seconds when you resume after a pause — the longer the pause, the more (up to 20 s), and a full minute after a sleep timer"
+            sub="Step back when you resume after a pause — a few seconds after a short one, 15 after ten minutes, 30 after an hour (and a full minute after a sleep timer)"
             value={settings.smartRewind !== false}
             onChange={(v) => setSetting("smartRewind", v)}
           />
@@ -404,6 +404,41 @@ export default function SettingsScreen({ nav }) {
             sub="Lower the volume over a timer's last 30 seconds instead of stopping abruptly"
             value={settings.sleepFade !== false}
             onChange={(v) => setSetting("sleepFade", v)}
+          />
+          <Divider />
+          <SwitchRow
+            label="Shake for +5 minutes"
+            sub="While a sleep timer is fading, shake the phone to snooze it five more minutes"
+            value={settings.shakeSnooze !== false}
+            onChange={(v) => setSetting("shakeSnooze", v)}
+          />
+          <Divider />
+          <SwitchRow
+            label="Smart chapter sleep"
+            sub="The sleep timer offers the first chapter end 20-40 minutes away — stop at a boundary, not mid-sentence"
+            value={settings.smartSleep !== false}
+            onChange={(v) => setSetting("smartSleep", v)}
+          />
+          <Divider />
+          <SwitchRow
+            label="“Fell asleep?” rewind"
+            sub="The morning after a long night session, offer to jump back to where that session began"
+            value={settings.fellAsleep !== false}
+            onChange={(v) => setSetting("fellAsleep", v)}
+          />
+          <Divider />
+          <SwitchRow
+            label="Finish-time estimates"
+            sub="Show when a book will end — clock time if you keep going, or a day at your average pace"
+            value={settings.paceEstimates !== false}
+            onChange={(v) => setSetting("paceEstimates", v)}
+          />
+          <Divider />
+          <SwitchRow
+            label="Auto-start next volume"
+            sub="When a series book ends, start the next volume you own instead of waiting"
+            value={!!settings.autoNextBook}
+            onChange={(v) => setSetting("autoNextBook", v)}
           />
           <Divider />
           <SwitchRow

@@ -1,12 +1,14 @@
-import React, { useState, useEffect, useCallback, useRef, memo } from "react";
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator, Switch, Share, useWindowDimensions } from "react-native";
+import React, { useState, useEffect, useCallback, useRef, memo, useMemo } from "react";
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator, Switch, Share, Alert, Vibration, useWindowDimensions } from "react-native";
+import { Accelerometer } from "expo-sensors";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Slider from "@react-native-community/slider";
 import TrackPlayer, { useProgress, useIsPlaying, useActiveMediaItem } from "@rntp/player";
 import { ScrollingTitle, useTitleMotion } from "../src/components/ScrollingTitle";
 import { theme } from "../src/theme";
 import { formatTime, formatDuration, formatSpeed, parseTime } from "../src/format";
-import { usePlaybackSnapshot, setRate, setSleep, play, pause, seekTo, seekBy, skipToIndex, retryPlayback, closeBook } from "../src/player";
+import { usePlaybackSnapshot, setRate, setSleep, play, pause, seekTo, seekBy, skipToIndex, retryPlayback, closeBook, loadBook } from "../src/player";
+import { showToast } from "../src/toast";
 import { CoverBackdrop, CoverArt, PlayPauseIcon, Sheet, ActionSheet, Stars, useClock } from "../src/ui";
 import { ChevronIcon, SkipIcon, JumpIcon, DownloadIcon, CheckIcon, CloseIcon, DotsIcon } from "../src/icons";
 import { LinearGradient } from "expo-linear-gradient";
@@ -20,6 +22,7 @@ import { chapterIndexAt, chapterEnd, nextChapterTarget, previousStep, nextStep }
 import { audiobookEstimate } from "../src/playback/progressModel";
 import { bookmarksText } from "../src/bookmarks";
 import { seriesOf, ownedCopy } from "../src/series";
+import { useSessions, fellAsleepCandidate, dailyPaceSec, finishEstimate } from "../src/sessions";
 
 const SLEEP_MINUTES = [5, 10, 15, 30, 45, 60, 90];
 // Jumps at least this far (or to another part) can be undone for a few seconds.
@@ -154,11 +157,18 @@ export default function PlayerScreen({ nav }) {
       const next = series && series.next && !series.next.upcoming ? series.next : null;
       if (next) {
         const owned = ownedCopy(next, books.filter((b) => b.id !== bookId));
-        if (alive) {
-          setUpNext({
-            label: `Next in series: #${next.position} ${next.title}`,
-            open: () => (owned ? nav.navigate("book", { item: owned }) : nav.navigate("search", { query: next.search || next.title })),
-          });
+        const card = {
+          label: `Next in series: #${next.position} ${next.title}`,
+          open: () => (owned ? nav.navigate("book", { item: owned }) : nav.navigate("search", { query: next.search || next.title })),
+        };
+        if (alive) setUpNext(card);
+        if (owned && settings.autoNextBook && alive) {
+          // Start the next volume by itself; the rating stays editable from
+          // the library long-press. (Fell-asleep and pace logic still apply.)
+          loadBook(owned, 0, 0)
+            .then(() => play())
+            .then(() => showToast(`Starting #${next.position}: ${next.title}`))
+            .catch(() => {});
         }
         return;
       }
@@ -300,6 +310,83 @@ export default function PlayerScreen({ nav }) {
   const rightLine = estimate.remainingSeconds != null && durationKnown
     ? `${estimate.estimated ? "~" : ""}${formatDuration(estimate.remainingSeconds / rate)} left in book`
     : "";
+
+  // ---- listening intelligence (src/sessions.js) ------------------------------
+  const sessions = useSessions();
+  const fellAsked = useRef(false);
+
+  // "Fell asleep?" — opening the app the morning after a long night session
+  // on this book offers a jump back to where that session BEGAN.
+  useEffect(() => {
+    if (!bookId || !settings.fellAsleep || fellAsked.current || !sessions.length) return undefined;
+    const cand = fellAsleepCandidate({ sessions, bookId });
+    if (!cand) return undefined;
+    fellAsked.current = true;
+    const t = new Date(cand.startAt);
+    const clock = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+    Alert.alert("Fell asleep?", `You pressed play at ${clock} and listened ${formatDuration(cand.playedSec)} before drifting off. Rewind to where that session began?`, [
+      { text: "Stay here", style: "cancel" },
+      { text: "Rewind", onPress: () => { Promise.resolve(cand.startTrack ? skipToIndex(cand.startTrack) : null).then(() => seekTo(cand.startPos)).catch(() => {}); } },
+    ]);
+    return undefined;
+  }, [bookId, sessions, settings.fellAsleep]);
+
+  // Pace-aware finish estimate: "ends 23:40" if you keep going, "done by Fri"
+  // at your average daily listening.
+  const paceSec = useMemo(() => dailyPaceSec(sessions), [sessions]);
+  const bookLeftSec = estimate.remainingSeconds != null ? estimate.remainingSeconds : (durationKnown ? Math.max(0, progress.duration - progress.position) : 0);
+  const finishHint = settings.paceEstimates && bookLeftSec > 60 && rightLine
+    ? finishEstimate({ remainingSec: bookLeftSec, rate, paceSec })
+    : null;
+
+  // Smart sleep: the first chapter end 20-40 wall-clock minutes away.
+  const smartSleep = useMemo(() => {
+    if (!settings.smartSleep || !bookId) return null;
+    const ends = (chapters || []).map((c) => c.start || 0);
+    if (durationKnown && progress.duration) ends.push(progress.duration);
+    for (const e of ends) {
+      const wall = (e - progress.position) / Math.max(0.25, rate);
+      if (wall >= 20 * 60 && wall <= 40 * 60) return { wallSec: wall };
+    }
+    return null;
+  }, [chapters, progress.position, progress.duration, rate, settings.smartSleep, durationKnown, bookId]);
+
+  // One nudge as the sleep fade begins (you may already be half under).
+  const fadeWarned = useRef(false);
+  useEffect(() => { fadeWarned.current = false; }, [sleep.endsAt, sleep.mode]);
+  useEffect(() => {
+    if (sleep.mode !== "timer" || !sleepLeft) return undefined;
+    if (sleepLeft <= (sleep.fadeOutSeconds || SLEEP_FADE_SECONDS) + 1 && !fadeWarned.current) {
+      fadeWarned.current = true;
+      Vibration.vibrate(120);
+    }
+    return undefined;
+  }, [sleepLeft, sleep.mode, sleep.fadeOutSeconds]);
+
+  // Shake the phone for +5 minutes while a sleep timer runs (PlayerScreen is
+  // where your hands are when this matters).
+  const extendRef = useRef(extendSleep);
+  extendRef.current = extendSleep;
+  useEffect(() => {
+    if (!settings.shakeSnooze || sleep.mode === "off") return undefined;
+    let lastSnooze = 0;
+    let restAt = Date.now();
+    Accelerometer.setUpdateInterval(160);
+    const sub = Accelerometer.addListener(({ x, y, z }) => {
+      const mag = Math.sqrt(x * x + y * y + z * z);
+      const t = Date.now();
+      if (mag < 1.5) restAt = t; // at rest: arm the shake
+      if (mag > 2.3 && t - restAt < 1500 && t - lastSnooze > 4000) {
+        lastSnooze = t;
+        extendRef.current(5);
+        Vibration.vibrate([0, 50, 80, 50]);
+      }
+    });
+    return () => {
+      sub.remove();
+      Accelerometer.setUpdateInterval(1000);
+    };
+  }, [settings.shakeSnooze, sleep.mode]);
 
   function browseChapters() {
     setChapterFilter("");
@@ -513,6 +600,9 @@ export default function PlayerScreen({ nav }) {
             <Text style={styles.timeSub}>{rightLine}</Text>
           </View>
         ) : null}
+        {finishHint ? (
+          <Text style={[styles.timeSub, { textAlign: "center", marginTop: 2 }]}>{finishHint.label}</Text>
+        ) : null}
         {nextChapter ? (
           <ScrollingTitle animate={titleMotion && !sheet} style={{ marginTop: 8 }} textStyle={{ color: theme.dim, fontSize: 12, textAlign: "center" }}>{`Up next · ${nextChapter.title}`}</ScrollingTitle>
         ) : null}
@@ -703,6 +793,11 @@ export default function PlayerScreen({ nav }) {
               <Text style={styles.presetTxt}>{endLabel[0].toUpperCase() + endLabel.slice(1)}</Text>
             </TouchableOpacity>
           )}
+          {smartSleep ? (
+            <TouchableOpacity style={styles.preset} onPress={() => startSleep(Math.max(1, Math.round(smartSleep.wallSec / 60)))}>
+              <Text style={styles.presetTxt}>{`Smart · chapter end (${Math.round(smartSleep.wallSec / 60)} min)`}</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
         <View style={styles.switchRow}>
           <View style={{ flex: 1 }}>

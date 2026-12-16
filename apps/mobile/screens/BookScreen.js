@@ -16,6 +16,7 @@ import { useDownloads } from "../src/downloadStore";
 import { formatBytes, formatDuration, formatTime } from "../src/format";
 import { audiobookEstimate } from "../src/playback/progressModel";
 import { listenedTo, useListeningStats } from "../src/stats";
+import { useSessions, sessionsFor } from "../src/sessions";
 import { useSettings } from "../src/settings";
 import { CoverArt, CoverBackdrop, GradientButton, PlayPauseIcon } from "../src/ui";
 import { ChevronIcon, DownloadIcon, CheckIcon } from "../src/icons";
@@ -26,6 +27,17 @@ const POLL_LIMIT = 40;
 const CONTENTS_PREVIEW = 8;
 
 // "Dune - Frank Herbert [M4B]" → "Dune", for finding other uploads of it.
+// "Today 22:14" / "Yest 23:40" / "12 Nov 21:05" — the recent-listens rows.
+function whenLabel(ms) {
+  const d = new Date(ms);
+  const now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (d.toDateString() === now.toDateString()) return `Today ${hm}`;
+  if (d.toDateString() === new Date(now.getTime() - 86400_000).toDateString()) return `Yest ${hm}`;
+  const mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
+  return `${d.getDate()} ${mon} ${hm}`;
+}
+
 function plainTitle(title) {
   return String(title || "").replace(/\[[^\]]*\]|\([^)]*\)/g, " ").split(/\s+[-–—]\s+/)[0].replace(/\s+/g, " ").trim();
 }
@@ -52,6 +64,8 @@ export default function BookScreen({ nav, params }) {
   const [shelf, setShelf] = useState([]); // your library, to mark series books you have
   const waiting = useWaiting().some((w) => w.id === item.id);
   const stats = useListeningStats();
+  const sessions = useSessions();
+  const recent = sessionsFor(sessions, item && item.id).slice(-5).reverse();
   const settings = useSettings();
 
   const mounted = useRef(true);
@@ -271,6 +285,18 @@ export default function BookScreen({ nav, params }) {
             .filter(Boolean)
             .map((value) => <Text key={String(value)} style={styles.tag}>{value}</Text>)}
         </View>
+        {recent.length > 0 ? (
+          <View style={styles.sessions}>
+            <Text style={styles.sessionsHead}>Recent listens</Text>
+            {recent.map((s) => (
+              <TouchableOpacity key={String(s.startAt)} style={styles.sessionRow} onPress={() => { playFrom(item, s.startTrack || 0, s.startPos).catch(() => {}); }}>
+                <Text style={styles.sessionWhen}>{whenLabel(s.startAt)}</Text>
+                <Text style={styles.sessionDur}>{formatDuration(s.playedSec)}</Text>
+                <Text style={styles.sessionPlay}>{`from ${formatTime(s.startPos)} ▸`}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : null}
         {entry !== undefined && !(entry && isStarted(entry)) ? (
           <TouchableOpacity
             style={[styles.saveBtn, saved && styles.saveBtnOn]}
@@ -471,6 +497,12 @@ export default function BookScreen({ nav, params }) {
 }
 
 const styles = StyleSheet.create({
+  sessions: { marginTop: 10 },
+  sessionsHead: { color: theme.sub, fontWeight: "700", fontSize: 12, textTransform: "uppercase", marginBottom: 4 },
+  sessionRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: theme.border },
+  sessionWhen: { color: theme.text, fontWeight: "600", fontSize: 13, width: 96 },
+  sessionDur: { color: theme.sub, fontSize: 12, flex: 1 },
+  sessionPlay: { color: theme.accent, fontWeight: "700", fontSize: 12 },
   wrap: { flex: 1, backgroundColor: theme.bg, paddingHorizontal: 16 },
   backRow: { flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 14 },
   back: { color: theme.accent, fontSize: 16 },
