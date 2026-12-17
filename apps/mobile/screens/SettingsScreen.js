@@ -33,7 +33,6 @@ import {
 import { Sheet, CoverArt } from "../src/ui";
 import { WhatsNewSheet } from "../src/components/WhatsNewSheet";
 import { notificationsAllowed } from "../src/notify";
-import { whisperAvailable } from "../src/wordsync";
 
 export default function SettingsScreen({ nav }) {
   const version = (Constants.expoConfig && Constants.expoConfig.version) || "?";
@@ -407,17 +406,6 @@ export default function SettingsScreen({ nav }) {
             onChange={(v) => setSetting("sleepFade", v)}
           />
           <Divider />
-          {whisperAvailable() ? (
-            <>
-              <SwitchRow
-                label="Word highlighting"
-                sub="While reading along, transcribe the audio on-device (whisper, one-time ~57 MB download) and light up the exact word being spoken"
-                value={settings.wordSync !== false}
-                onChange={(v) => setSetting("wordSync", v)}
-              />
-              <Divider />
-            </>
-          ) : null}
           <SwitchRow
             label="Shake for +5 minutes"
             sub="While a sleep timer is fading, shake the phone to snooze it five more minutes"
