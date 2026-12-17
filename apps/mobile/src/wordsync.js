@@ -10,11 +10,19 @@ import * as FileSystem from "expo-file-system/legacy";
 import { positionForAnchoredPage } from "./ebooks";
 import { alignWords } from "./alignment";
 
+// ---- kill switch (4.9.16) -----------------------------------------------------
+// v4.9.13-15 crash on some devices at startup; this switch disables the entire
+// whisper path in JS (native lib stays dormant, never dlopen'd) so the same
+// build can A/B whether whisper or something else is the culprit. Flip to false
+// to re-enable.
+const WORDSYNC_ENABLED = false;
+
 // Lazy + guarded access: touching NativeModules for a legacy module at bundle
 // import time is not guaranteed safe in bridgeless mode, and a missing module
 // must never take the app down (4.9.14 launch-crash suspect #1).
 let _native;
 function getNative() {
+  if (!WORDSYNC_ENABLED) return null;
   if (_native === undefined) {
     try {
       _native = (NativeModules && NativeModules.AudibolaWhisper) || null;
@@ -23,6 +31,9 @@ function getNative() {
     }
   }
   return _native;
+}
+export function wordsyncEnabled() {
+  return WORDSYNC_ENABLED;
 }
 export function whisperAvailable() {
   const n = getNative();
