@@ -10,16 +10,30 @@ import * as FileSystem from "expo-file-system/legacy";
 import { positionForAnchoredPage } from "./ebooks";
 import { alignWords } from "./alignment";
 
-const Native = NativeModules ? NativeModules.AudibolaWhisper : null;
+// Lazy + guarded access: touching NativeModules for a legacy module at bundle
+// import time is not guaranteed safe in bridgeless mode, and a missing module
+// must never take the app down (4.9.14 launch-crash suspect #1).
+let _native;
+function getNative() {
+  if (_native === undefined) {
+    try {
+      _native = (NativeModules && NativeModules.AudibolaWhisper) || null;
+    } catch (_) {
+      _native = null;
+    }
+  }
+  return _native;
+}
 export function whisperAvailable() {
-  return Platform.OS === "android" && !!Native && typeof Native.transcribeFile === "function";
+  const n = getNative();
+  return Platform.OS === "android" && !!n && typeof n.transcribeFile === "function" && typeof n.loadModel === "function";
 }
 
 const MODEL_FILE = "ggml-base-q8_0.bin";
 const MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q8_0.bin";
 const MODEL_MIN_BYTES = 20_000_000;
 const SLICE_PAGES = 5; // pages transcribed per pass
-const SLICE_MAX_SECONDS = 24 * 60; // whisper context safety (30 s windows internally anyway)
+const SLICE_MAX_SECONDS = 14 * 60; // bounds peak memory (~27 MB PCM) on phones
 
 // ---- tiny status bus for the UI chip --------------------------------------
 let status = { stage: "idle", pct: 0 }; // idle | model | transcribe | ready | off
@@ -53,7 +67,7 @@ async function ensureModel() {
     await FileSystem.moveAsync({ from: part, to: dest });
   }
   setStatus({ stage: "model", pct: 100 });
-  return await Native.loadModel(stripUri(dest));
+  return await getNative().loadModel(stripUri(dest));
 }
 
 function stripUri(u) {
@@ -120,7 +134,7 @@ export async function ensureSlice({ bookId, pages, pageIdx, anchors, duration, f
   setStatus({ stage: "transcribe", pct: 0 });
   const loaded = await ensureModel();
   if (!loaded) throw new Error("model failed to load");
-  const json = await Native.transcribeFile(stripUri(filePath), sl.t0, sl.t1, 4, "en");
+  const json = await getNative().transcribeFile(stripUri(filePath), sl.t0, sl.t1, 4, "en");
   let words = [];
   try { words = JSON.parse(json) || []; } catch (_) { words = []; }
   const sliceText = pages.slice(sl.first, sl.last + 1).join("\n\n");
